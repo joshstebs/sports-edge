@@ -20,6 +20,9 @@
  *   an unlimited budget. The refusal is marked `degraded`.
  * - **Validated inputs.** Limits and reservation sizes are checked, because a
  *   `NaN` limit makes every comparison false and silently disables the guard.
+ * - **One guard per account.** A `QuotaGuard` may carry an `accountId` shared by
+ *   every league and app that draws on the same provider key
+ *   (`quotaAccount.ts`). Leases tag who spent what; they never divide the budget.
  */
 
 import type { ProviderErrorKind } from './errors.js';
@@ -119,6 +122,12 @@ export class TokenBucket {
 
 export interface QuotaGuardOptions {
   providerId: string;
+  /**
+   * Provider account this budget belongs to. Defaults to `providerId` (one
+   * budget per provider). Set it to the *account* when several providers/leagues
+   * share one metered key.
+   */
+  accountId?: string;
   limits: QuotaLimits;
   store?: QuotaStore;
   clock?: GuardClock;
@@ -126,16 +135,31 @@ export interface QuotaGuardOptions {
 
 export type QuotaDecision = ReservationResult;
 
+export interface QuotaGuardSnapshot {
+  providerId: string;
+  accountId: string;
+  usage: QuotaUsage;
+  limits: QuotaLimits;
+  storeKind: QuotaStore['kind'];
+  storeReadable: boolean;
+  /** Request counts per lease. Attribution only — not sub-budgets. */
+  leases: Record<string, number>;
+}
+
 export class QuotaGuard {
   readonly providerId: string;
-  private readonly limits: QuotaLimits;
+  readonly accountId: string;
+  readonly limits: QuotaLimits;
   private readonly store: QuotaStore;
   private readonly clock: GuardClock;
   /** Serializes reservations so no two critical sections can interleave. */
   private lock: Promise<unknown> = Promise.resolve();
+  /** Per-lease request counts, for attributing spend. Never enforced. */
+  private readonly leases = new Map<string, number>();
 
   constructor(opts: QuotaGuardOptions) {
     this.providerId = opts.providerId;
+    this.accountId = opts.accountId ?? opts.providerId;
     this.limits = opts.limits;
     // Validate once at construction: bad limits must fail loudly here, not
     // silently make every comparison false at 3am.
@@ -146,6 +170,15 @@ export class QuotaGuard {
 
   get storeKind(): QuotaStore['kind'] {
     return this.store.kind;
+  }
+
+  /** `account` when the budget is shared, `provider` when it is not. */
+  get scope(): 'account' | 'provider' {
+    return this.accountId === this.providerId ? 'provider' : 'account';
+  }
+
+  private get label(): string {
+    return this.scope === 'account' ? `${this.accountId} [${this.providerId}]` : this.providerId;
   }
 
   /** Run `fn` with exclusive access to the reservation path. */
@@ -161,11 +194,15 @@ export class QuotaGuard {
     }
   }
 
+  private recordLease(lease: string, requests: number): void {
+    this.leases.set(lease, (this.leases.get(lease) ?? 0) + requests);
+  }
+
   private refusal(day: string, message: string, code: ProviderErrorKind, usage?: QuotaUsage): ReservationResult {
     return {
       allowed: false,
       code: code === 'quota_exhausted' ? 'quota_exhausted' : 'guard_blocked',
-      message: `${this.providerId}: ${message}`,
+      message: `${this.label}: ${message}`,
       usage: usage ?? { day, requests: 0, credits: 0 },
       remainingCredits: null,
       remainingRequests: null,
@@ -180,7 +217,7 @@ export class QuotaGuard {
       validateReservation(requests);
       const current = await this.store.read();
       const result = applyReservation(current, { day, requests, limits: this.limits });
-      return { ...result, message: result.message ? `${this.providerId}: ${result.message}` : undefined };
+      return { ...result, message: result.message ? `${this.label}: ${result.message}` : undefined };
     } catch (error) {
       // A peek cannot verify the budget, so it reports that rather than guessing.
       return this.refusal(day, `quota store unavailable: ${(error as Error).message}`, 'guard_blocked');
@@ -190,24 +227,32 @@ export class QuotaGuard {
   /**
    * Consume one call's worth of budget if it fits. Atomic with respect to other
    * reservations through this guard, and through the store when it is atomic.
+   *
+   * `lease` names the consumer (league or app) for attribution. It does not
+   * create a sub-budget: every lease draws on the same account limit.
    */
-  async reserve(requests = 1): Promise<ReservationResult> {
+  async reserve(requests = 1, lease = 'default'): Promise<ReservationResult> {
     validateReservation(requests);
+    if (typeof lease !== 'string' || lease.trim() === '') {
+      throw new RangeError('reserve() requires a non-empty lease label');
+    }
     const day = utcDay(this.clock.now());
 
     return this.withLock(async () => {
       try {
         if (this.store.reserve) {
           const result = await this.store.reserve({ day, requests, limits: this.limits });
-          return { ...result, message: result.message ? `${this.providerId}: ${result.message}` : undefined };
+          if (result.allowed) this.recordLease(lease, requests);
+          return { ...result, message: result.message ? `${this.label}: ${result.message}` : undefined };
         }
 
         const current = await this.store.read();
         const result = applyReservation(current, { day, requests, limits: this.limits });
         if (result.allowed) {
           await this.store.write(result.usage);
+          this.recordLease(lease, requests);
         }
-        return { ...result, message: result.message ? `${this.providerId}: ${result.message}` : undefined };
+        return { ...result, message: result.message ? `${this.label}: ${result.message}` : undefined };
       } catch (error) {
         // Fail closed. An unreadable or unwritable budget is not an unlimited one.
         return this.refusal(day, `quota store unavailable — refusing to spend: ${(error as Error).message}`, 'guard_blocked');
@@ -215,24 +260,29 @@ export class QuotaGuard {
     });
   }
 
-  async snapshot(): Promise<{ providerId: string; usage: QuotaUsage; limits: QuotaLimits; storeKind: QuotaStore['kind']; storeReadable: boolean }> {
+  async snapshot(): Promise<QuotaGuardSnapshot> {
     const day = utcDay(this.clock.now());
+    const leases = Object.fromEntries(this.leases.entries());
     try {
       const usage = await this.store.read();
       return {
         providerId: this.providerId,
+        accountId: this.accountId,
         usage: usage ?? { day, requests: 0, credits: 0 },
         limits: this.limits,
         storeKind: this.store.kind,
         storeReadable: true,
+        leases,
       };
     } catch {
       return {
         providerId: this.providerId,
+        accountId: this.accountId,
         usage: { day, requests: 0, credits: 0 },
         limits: this.limits,
         storeKind: this.store.kind,
         storeReadable: false,
+        leases,
       };
     }
   }

@@ -154,7 +154,9 @@ test('unmappable rows are reported by name, never dropped silently', () => {
   const reasons = mapped.skipped.map((row) => row.reason).join(' | ');
   assert.match(reasons, /commence_time/);
   assert.match(reasons, /matches no team/);
-  assert.match(reasons, /no usable price/);
+  // A price of 0 is now rejected by the integrity gate with a precise reason
+  // rather than the old generic "no usable price".
+  assert.match(reasons, /not a plausible American price/);
   assert.match(reasons, /zero outcomes/);
 });
 

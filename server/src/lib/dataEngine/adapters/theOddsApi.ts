@@ -18,6 +18,7 @@
  *     approximation is visible instead of implied.
  */
 
+import { accumulateIntegrity, emptyIntegrity, inspectMarket, type MarketIntegrity } from '../integrity.js';
 import { ProviderError } from '../errors.js';
 import { canonicalLeague, canonicalMarket, normalizeName, quoteIdFor, sportOf, teamRef } from '../normalize.js';
 import { ProviderHttp, type FetchLike, type LoadedData } from '../provider.js';
@@ -65,6 +66,12 @@ export interface MappedOddsApi {
   timestampFallbacks: number;
   /** Oldest provider observation in the payload — the honest freshness anchor. */
   oldestCapturedAt: string | null;
+  /**
+   * Whether every market in the payload was structurally usable. `ok: false`
+   * means at least one market had a missing outcome or an invalid price, so the
+   * payload must not be classified as usable even though it has rows.
+   */
+  integrity: MarketIntegrity;
 }
 
 export interface MapOptions {
@@ -116,6 +123,7 @@ export function mapOddsApiEvents(raw: unknown, opts: MapOptions): MappedOddsApi 
   const skipped: SkippedRow[] = [];
   let timestampFallbacks = 0;
   let oldest: string | null = null;
+  const integrity = emptyIntegrity();
 
   for (const rawEvent of raw as OddsApiEvent[]) {
     const eventId = typeof rawEvent?.id === 'string' && rawEvent.id ? rawEvent.id : null;
@@ -161,6 +169,20 @@ export function mapOddsApiEvents(raw: unknown, opts: MapOptions): MappedOddsApi 
           continue;
         }
         const outcomes = Array.isArray(market.outcomes) ? market.outcomes : [];
+        // Integrity gate. A market is quoted only if *every* outcome maps to a
+        // side and carries a plausible American price: a partial market (one
+        // priced leg, one missing) is not tradeable, so emitting the good leg
+        // would let a consumer price a two-way market off one side.
+        const inspection = inspectMarket(market, {
+          eventId,
+          marketKey,
+          isMappableOutcome: (name) => sideFor(name, kind, homeName, awayName) !== null,
+        });
+        accumulateIntegrity(integrity, [inspection]);
+        if (!inspection.usable) {
+          skipped.push({ eventId, market: marketKey, reason: inspection.reason ?? 'market failed integrity checks' });
+          continue;
+        }
         if (outcomes.length === 0) {
           skipped.push({ eventId, market: marketKey, reason: 'market with zero outcomes' });
           continue;
@@ -233,7 +255,7 @@ export function mapOddsApiEvents(raw: unknown, opts: MapOptions): MappedOddsApi 
     });
   }
 
-  return { games, quotes, skipped, timestampFallbacks, oldestCapturedAt: oldest };
+  return { games, quotes, skipped, timestampFallbacks, oldestCapturedAt: oldest, integrity };
 }
 
 export const THE_ODDS_API_DESCRIPTOR: ProviderDescriptor = {
@@ -331,6 +353,7 @@ export function createTheOddsApiAdapter(opts: TheOddsApiAdapterOptions): {
       return {
         data: mapped,
         capturedAt: mapped.oldestCapturedAt,
+        integrity: mapped.integrity,
         provenance: {
           providerId: THE_ODDS_API_DESCRIPTOR.id,
           source: 'api.the-odds-api.com',

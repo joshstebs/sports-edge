@@ -31,6 +31,8 @@ import {
   type ProviderErrorKind,
 } from './errors.js';
 import { TtlCache, isEmptyResult } from './cache.js';
+import { EmptyResponseBreaker } from './emptyBreaker.js';
+import type { MarketIntegrity } from './integrity.js';
 import { ProviderHealthMonitor, type HealthRegistry } from './health.js';
 import { QuotaGuard, TokenBucket } from './rateLimit.js';
 import { envelopeFor, unavailable, type DataEnvelope, type UnavailableCode, type UnavailableReason } from './state.js';
@@ -185,6 +187,8 @@ export interface LoadedData<T> {
   /** Provider's observation time; drives freshness. */
   capturedAt: string | null;
   provenance: Provenance;
+  /** Structural soundness of the payload, when the adapter can assess it. */
+  integrity?: MarketIntegrity;
 }
 
 export interface RetryOptions {
@@ -219,6 +223,10 @@ export interface ProviderClientOptions {
   limiter?: TokenBucket;
   /** Daily request/credit budget. Omit when the provider is free. */
   quota?: QuotaGuard;
+  /** Pauses repeated empty answers so they cannot spend the budget. */
+  breaker?: EmptyResponseBreaker;
+  /** Attribution label for quota spend, e.g. the league or app id. */
+  lease?: string;
 }
 
 export interface ProviderClientDeps {
@@ -238,6 +246,8 @@ export class ProviderClient {
   private readonly now: () => number;
   private readonly limiter: TokenBucket | null;
   private readonly quota: QuotaGuard | null;
+  private readonly breaker: EmptyResponseBreaker | null;
+  private readonly lease: string;
 
   constructor(opts: ProviderClientOptions) {
     this.descriptor = opts.descriptor;
@@ -246,6 +256,8 @@ export class ProviderClient {
     this.now = opts.now ?? (() => Date.now());
     this.limiter = opts.limiter ?? null;
     this.quota = opts.quota ?? null;
+    this.breaker = opts.breaker ?? null;
+    this.lease = opts.lease ?? opts.descriptor.id;
   }
 
   quotaSnapshot(): ReturnType<QuotaGuard['snapshot']> | null {
@@ -313,6 +325,7 @@ export class ProviderClient {
         nowMs: this.now(),
         maxAgeSeconds,
         provenance: cached.value.provenance,
+        ...(cached.value.integrity ? { integrity: cached.value.integrity } : {}),
         ...(skew !== undefined ? { clockSkewToleranceSeconds: skew } : {}),
       });
       if (cached.fresh && envelope.status === 'valid') return envelope;
@@ -322,13 +335,32 @@ export class ProviderClient {
 
     // One provider call, shared by every concurrent caller with this key.
     return this.cache.singleFlight(key, async () => {
+      // Repeated empties are a spend problem, not a data problem: refuse before
+      // touching the budget or the provider.
+      const gate = this.breaker?.canAttempt(key);
+      if (gate && !gate.allowed) {
+        return unavailable<T>(
+          {
+            code: 'guard_blocked',
+            message:
+              `${this.descriptor.id}: paused after ${gate.consecutive} consecutive empty responses; ` +
+              `not calling the provider again for ${gate.retryAfterMs ?? 0}ms`,
+            providerId: this.descriptor.id,
+            errorKind: 'no_data',
+            retryable: true,
+            ...(gate.retryAfterMs !== null ? { retryAfterMs: gate.retryAfterMs } : {}),
+          },
+          { maxAgeSeconds },
+        );
+      }
+
       let lastError: ProviderError | null = null;
       let lastReason: UnavailableReason | null = null;
 
       for (let attempt = 1; attempt <= attempts; attempt++) {
         // Guards run per attempt: a retry is another request and another charge.
         if (this.quota) {
-          const decision = await this.quota.reserve(1);
+          const decision = await this.quota.reserve(1, this.lease);
           if (!decision.allowed) {
             this.health.recordFailure(decision.code ?? 'quota_exhausted', { countsTowardCircuit: false });
             return unavailable<T>(
@@ -365,6 +397,7 @@ export class ProviderClient {
         try {
           const loaded = await load();
           if (isEmptyResult(loaded.data)) {
+            this.breaker?.recordEmpty(key);
             this.health.recordFailure('no_data', { countsTowardCircuit: false });
             return unavailable<T>(
               {
@@ -378,16 +411,21 @@ export class ProviderClient {
             );
           }
           await this.cache.set(key, loaded, { ttlMs });
+          this.breaker?.recordData(key);
           this.health.recordSuccess(this.now() - startedAt);
           return envelopeFor(loaded.data, {
             capturedAt: loaded.capturedAt,
             nowMs: this.now(),
             maxAgeSeconds,
             provenance: loaded.provenance,
+            ...(loaded.integrity ? { integrity: loaded.integrity } : {}),
             ...(skew !== undefined ? { clockSkewToleranceSeconds: skew } : {}),
           });
         } catch (err) {
           const error = toProviderError(err, this.descriptor.id);
+          // An adapter that finds no usable rows throws `no_data`; that is an
+          // empty answer and counts toward the pause.
+          if (error.kind === 'no_data') this.breaker?.recordEmpty(key);
           lastError = error;
           lastReason = {
             code: unavailableCodeFor(error.kind),
