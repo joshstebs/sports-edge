@@ -44,12 +44,24 @@ test('data inside the window is valid, data outside it is stale, never mislabell
   assert.equal(past.status, 'stale');
 });
 
-test('data with no observation timestamp is not silently called valid-stale either way', () => {
+test('a missing observation timestamp fails closed to stale, with a problem code', () => {
   const missing = envelopeFor([1], { capturedAt: null, nowMs: NOW, maxAgeSeconds: 900 });
-  // No age means no evidence of staleness; status stays valid but ageSeconds is null
-  // so a consumer can see the timestamp was absent.
   assert.equal(missing.freshness.ageSeconds, null);
-  assert.equal(missing.status, 'valid');
+  assert.equal(missing.freshness.problem, 'missing');
+  assert.equal(missing.status, 'stale', 'unprovable freshness must not be labelled current');
+  assert.equal(isUsable(missing), false);
+
+  const invalid = envelopeFor([1], { capturedAt: 'yesterday', nowMs: NOW, maxAgeSeconds: 900 });
+  assert.equal(invalid.freshness.problem, 'invalid');
+  assert.equal(invalid.status, 'stale');
+
+  const future = envelopeFor([1], {
+    capturedAt: new Date(NOW + 3_600_000).toISOString(),
+    nowMs: NOW,
+    maxAgeSeconds: 900,
+  });
+  assert.equal(future.freshness.problem, 'future');
+  assert.equal(future.status, 'stale');
 });
 
 test('unavailable always carries a reason and never a placeholder number', () => {

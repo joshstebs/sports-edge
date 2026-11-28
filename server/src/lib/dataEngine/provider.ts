@@ -4,13 +4,21 @@
  * Every provider call goes through the same ordered gates, so behaviour cannot
  * drift between adapters:
  *
- *   circuit breaker → cache → spend guard → rate limit → dedupe → fetch
+ *   circuit breaker → cache → (per attempt: spend guard → rate limit) → fetch
  *   → map/validate → cache only on success → health record → envelope
  *
- * The order is deliberate. The circuit and cache are free, so they run before
- * anything that costs a request. The spend guard runs before the rate limiter
- * because money is the harder limit. Failures are recorded against health and
- * never cached, so a transient outage cannot become a five-minute "no data".
+ * Hardening notes, each with a regression test:
+ *
+ * - **Cache isolation.** Keys are namespaced with the provider id, so two
+ *   providers configured with the same caller key cannot serve each other's
+ *   rows, and a league-specific client cannot read another league's slate.
+ * - **Retry accounting.** A retry is a second request, so it reserves budget
+ *   again. Retries are off by default; when enabled every attempt is charged.
+ * - **Credential redaction.** Provider errors routinely embed the request URL,
+ *   which for many odds APIs contains the key. Messages are redacted before
+ *   they reach a log, an envelope or a client.
+ * - **Input validation.** Windows, TTLs and retry counts are validated, because a
+ *   `NaN` window makes every freshness comparison false.
  */
 
 import {
@@ -18,16 +26,28 @@ import {
   bodySignalsQuota,
   classifyHttpStatus,
   httpStatusToRetryAfterMs,
+  redactSecrets,
   toProviderError,
   type ProviderErrorKind,
 } from './errors.js';
 import { TtlCache, isEmptyResult } from './cache.js';
 import { ProviderHealthMonitor, type HealthRegistry } from './health.js';
-import { QuotaGuard, TokenBucket, type QuotaLimits } from './rateLimit.js';
+import { QuotaGuard, TokenBucket } from './rateLimit.js';
 import { envelopeFor, unavailable, type DataEnvelope, type UnavailableCode, type UnavailableReason } from './state.js';
 import type { Provenance, ProviderDescriptor } from './types.js';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+const DEFAULT_RETRY_ON: readonly ProviderErrorKind[] = ['rate_limited', 'timeout', 'network', 'server_error'];
+const MAX_RESPONSE_CHARS = 5_000_000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function requireFiniteNonNegative(name: string, value: number): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a finite number >= 0, received ${String(value)}`);
+  }
+}
 
 export interface ProviderHttpOptions {
   fetchImpl?: FetchLike;
@@ -46,8 +66,9 @@ export interface HttpJsonResult<T> {
 
 /**
  * Thin HTTP layer: one timeout, one classification of every non-2xx, one JSON
- * parse guard. Adapters never see a raw `Response`, so they cannot accidentally
- * treat an error body as data.
+ * parse guard, one size guard, and redaction of anything that looks like a key.
+ * Adapters never see a raw `Response`, so they cannot mistake an error body for
+ * data.
  */
 export class ProviderHttp {
   private readonly providerId: string;
@@ -75,6 +96,7 @@ export class ProviderHttp {
     try {
       response = await this.fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(this.timeoutMs) });
     } catch (err) {
+      // Runtime fetch errors often carry the URL, which may contain the API key.
       throw toProviderError(err, this.providerId);
     }
     const latencyMs = Date.now() - startedAt;
@@ -91,7 +113,7 @@ export class ProviderHttp {
       const kind = classifyHttpStatus(response.status, quota);
       throw new ProviderError({
         kind,
-        message: `${this.providerId}: HTTP ${response.status}${describeBody(parsed)}`,
+        message: redactSecrets(`${this.providerId}: HTTP ${response.status}${describeBody(parsed)}`),
         providerId: this.providerId,
         httpStatus: response.status,
         retryAfterMs: httpStatusToRetryAfterMs(response.status, response.headers.get('retry-after')),
@@ -104,6 +126,14 @@ export class ProviderHttp {
       throw new ProviderError({
         kind: 'no_data',
         message: `${this.providerId}: empty response body`,
+        providerId: this.providerId,
+        httpStatus: response.status,
+      });
+    }
+    if (text.length > MAX_RESPONSE_CHARS) {
+      throw new ProviderError({
+        kind: 'invalid_payload',
+        message: `${this.providerId}: response too large (${text.length} chars)`,
         providerId: this.providerId,
         httpStatus: response.status,
       });
@@ -126,10 +156,10 @@ export class ProviderHttp {
 
 function describeBody(body: unknown): string {
   if (!body) return '';
-  if (typeof body === 'string') return ` — ${body.slice(0, 160)}`;
+  if (typeof body === 'string') return ` — ${redactSecrets(body.slice(0, 160))}`;
   const asRecord = body as { message?: unknown; error?: unknown; error_code?: unknown };
   const message = asRecord.message ?? asRecord.error ?? asRecord.error_code;
-  return typeof message === 'string' ? ` — ${message.slice(0, 160)}` : '';
+  return typeof message === 'string' ? ` — ${redactSecrets(message.slice(0, 160))}` : '';
 }
 
 /** How each error kind appears in the envelope a caller actually receives. */
@@ -157,8 +187,17 @@ export interface LoadedData<T> {
   provenance: Provenance;
 }
 
+export interface RetryOptions {
+  /** Total attempts including the first. Default 1 (no retry). */
+  attempts?: number;
+  /** Error kinds worth another request. Defaults to the transient kinds. */
+  retryOn?: readonly ProviderErrorKind[];
+  /** Delay between attempts. Default 0 — set it for live providers. */
+  backoffMs?: number;
+}
+
 export interface ProviderReadOptions {
-  /** Cache key; use `quoteRequestKey` or another canonical key. */
+  /** Caller key; namespaced internally with the provider id. */
   key: string;
   /** Cache lifetime. Defaults to the descriptor's quote window. */
   ttlMs?: number;
@@ -166,6 +205,9 @@ export interface ProviderReadOptions {
   staleMs?: number;
   /** Freshness window applied to the returned envelope. */
   maxAgeSeconds?: number;
+  /** Allowed future skew before a timestamp is rejected. */
+  clockSkewToleranceSeconds?: number;
+  retry?: RetryOptions;
 }
 
 export interface ProviderClientOptions {
@@ -218,17 +260,39 @@ export class ProviderClient {
     return this.limiter ? this.limiter.snapshot() : null;
   }
 
+  /** Provider-scoped cache key: two providers can never share an entry. */
+  private cacheKey(key: string): string {
+    return `${this.descriptor.id}::${key}`;
+  }
+
   /**
    * Run one read. `load` performs the network call and returns already-mapped
    * data; this method owns caching, guards, health and the envelope.
    */
   async read<T>(load: () => Promise<LoadedData<T>>, opts: ProviderReadOptions): Promise<DataEnvelope<T>> {
+    if (typeof opts?.key !== 'string' || opts.key.length === 0) {
+      throw new RangeError('read() requires a non-empty cache key');
+    }
     const maxAgeSeconds = opts.maxAgeSeconds ?? this.descriptor.quoteMaxAgeSeconds;
+    requireFiniteNonNegative('maxAgeSeconds', maxAgeSeconds);
     const ttlMs = opts.ttlMs ?? maxAgeSeconds * 1000;
+    requireFiniteNonNegative('ttlMs', ttlMs);
     const staleMs = opts.staleMs ?? 0;
+    requireFiniteNonNegative('staleMs', staleMs);
+    const skew = opts.clockSkewToleranceSeconds;
+    if (skew !== undefined) requireFiniteNonNegative('clockSkewToleranceSeconds', skew);
 
-    const attempt = this.health.canAttempt();
-    if (!attempt.allowed) {
+    const attempts = opts.retry?.attempts ?? 1;
+    if (!Number.isInteger(attempts) || attempts < 1) {
+      throw new RangeError(`retry.attempts must be a whole number >= 1, received ${String(attempts)}`);
+    }
+    const retryOn = new Set<ProviderErrorKind>(opts.retry?.retryOn ?? DEFAULT_RETRY_ON);
+    const backoffMs = opts.retry?.backoffMs ?? 0;
+    requireFiniteNonNegative('retry.backoffMs', backoffMs);
+
+    const key = this.cacheKey(opts.key);
+    const circuit = this.health.canAttempt();
+    if (!circuit.allowed) {
       return unavailable<T>(
         {
           code: 'guard_blocked',
@@ -236,104 +300,134 @@ export class ProviderClient {
           providerId: this.descriptor.id,
           errorKind: this.health.snapshot().lastErrorKind ?? 'unknown',
           retryable: true,
-          ...(attempt.retryAfterMs !== null ? { retryAfterMs: attempt.retryAfterMs } : {}),
+          ...(circuit.retryAfterMs !== null ? { retryAfterMs: circuit.retryAfterMs } : {}),
         },
         { maxAgeSeconds },
       );
     }
 
-    const cached = await this.cache.get<LoadedData<T>>(opts.key, ttlMs, staleMs);
+    const cached = await this.cache.get<LoadedData<T>>(key, ttlMs, staleMs);
     if (cached) {
       const envelope = envelopeFor(cached.value.data, {
         capturedAt: cached.value.capturedAt,
         nowMs: this.now(),
         maxAgeSeconds,
         provenance: cached.value.provenance,
+        ...(skew !== undefined ? { clockSkewToleranceSeconds: skew } : {}),
       });
       if (cached.fresh && envelope.status === 'valid') return envelope;
       // Expired entry served on purpose: label it, never pass it off as current.
       return envelope.status === 'valid' ? { ...envelope, status: 'stale' } : envelope;
     }
 
-    return this.cache.singleFlight(opts.key, async () => {
-      const startedAt = this.now();
+    // One provider call, shared by every concurrent caller with this key.
+    return this.cache.singleFlight(key, async () => {
+      let lastError: ProviderError | null = null;
+      let lastReason: UnavailableReason | null = null;
 
-      // Guards are inside the single-flight on purpose: ten concurrent identical
-      // reads must consume one quota charge and one HTTP request, not ten.
-      if (this.quota) {
-        const decision = await this.quota.reserve(1);
-        if (!decision.allowed) {
-          this.health.recordFailure(decision.code, { countsTowardCircuit: false });
-          return unavailable<T>(
-            {
-              code: decision.code,
-              message: decision.message,
-              providerId: this.descriptor.id,
-              errorKind: decision.code,
-              retryable: false,
-            },
-            { maxAgeSeconds },
-          );
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        // Guards run per attempt: a retry is another request and another charge.
+        if (this.quota) {
+          const decision = await this.quota.reserve(1);
+          if (!decision.allowed) {
+            this.health.recordFailure(decision.code ?? 'quota_exhausted', { countsTowardCircuit: false });
+            return unavailable<T>(
+              {
+                code: decision.code ?? 'quota_exhausted',
+                message: decision.message ?? `${this.descriptor.id}: quota refused`,
+                providerId: this.descriptor.id,
+                errorKind: decision.code ?? 'quota_exhausted',
+                retryable: false,
+              },
+              { maxAgeSeconds },
+            );
+          }
+        }
+
+        if (this.limiter) {
+          const tokens = this.limiter.take(1);
+          if (!tokens.allowed) {
+            return unavailable<T>(
+              {
+                code: 'guard_blocked',
+                message: `${this.descriptor.id}: local rate limit reached`,
+                providerId: this.descriptor.id,
+                errorKind: 'rate_limited',
+                retryable: true,
+                ...(tokens.retryAfterMs !== null ? { retryAfterMs: tokens.retryAfterMs } : {}),
+              },
+              { maxAgeSeconds },
+            );
+          }
+        }
+
+        const startedAt = this.now();
+        try {
+          const loaded = await load();
+          if (isEmptyResult(loaded.data)) {
+            this.health.recordFailure('no_data', { countsTowardCircuit: false });
+            return unavailable<T>(
+              {
+                code: 'no_data',
+                message: `${this.descriptor.id}: provider returned no rows`,
+                providerId: this.descriptor.id,
+                errorKind: 'no_data',
+                retryable: false,
+              },
+              { maxAgeSeconds },
+            );
+          }
+          await this.cache.set(key, loaded, { ttlMs });
+          this.health.recordSuccess(this.now() - startedAt);
+          return envelopeFor(loaded.data, {
+            capturedAt: loaded.capturedAt,
+            nowMs: this.now(),
+            maxAgeSeconds,
+            provenance: loaded.provenance,
+            ...(skew !== undefined ? { clockSkewToleranceSeconds: skew } : {}),
+          });
+        } catch (err) {
+          const error = toProviderError(err, this.descriptor.id);
+          lastError = error;
+          lastReason = {
+            code: unavailableCodeFor(error.kind),
+            message: error.message,
+            providerId: this.descriptor.id,
+            errorKind: error.kind,
+            retryable: error.retryable,
+            ...(error.retryAfterMs !== null ? { retryAfterMs: error.retryAfterMs } : {}),
+          };
+          const canRetry = attempt < attempts && retryOn.has(error.kind);
+          if (canRetry) {
+            if (backoffMs > 0) await sleep(backoffMs);
+            continue;
+          }
+          break;
         }
       }
 
-      if (this.limiter) {
-        const tokens = this.limiter.take(1);
-        if (!tokens.allowed) {
-          return unavailable<T>(
-            {
-              code: 'guard_blocked',
-              message: `${this.descriptor.id}: local rate limit reached`,
-              providerId: this.descriptor.id,
-              errorKind: 'rate_limited',
-              retryable: true,
-              ...(tokens.retryAfterMs !== null ? { retryAfterMs: tokens.retryAfterMs } : {}),
-            },
-            { maxAgeSeconds },
-          );
-        }
-      }
-      try {
-        const loaded = await load();
-        if (isEmptyResult(loaded.data)) {
-          this.health.recordFailure('no_data', { countsTowardCircuit: false });
-          return unavailable<T>(
-            {
-              code: 'no_data',
-              message: `${this.descriptor.id}: provider returned no rows`,
-              providerId: this.descriptor.id,
-              errorKind: 'no_data',
-              retryable: false,
-            },
-            { maxAgeSeconds },
-          );
-        }
-        await this.cache.set(opts.key, loaded, { ttlMs });
-        this.health.recordSuccess(this.now() - startedAt);
-        return envelopeFor(loaded.data, {
-          capturedAt: loaded.capturedAt,
-          nowMs: this.now(),
-          maxAgeSeconds,
-          provenance: loaded.provenance,
+      // Health records one outcome per read, not per attempt, so a retry storm
+      // cannot open the circuit on its own.
+      if (lastError) {
+        this.health.recordFailure(lastError.kind, {
+          countsTowardCircuit: lastError.retryable || lastError.kind === 'auth',
         });
-      } catch (err) {
-        const error = toProviderError(err, this.descriptor.id);
-        this.health.recordFailure(error.kind, { countsTowardCircuit: error.retryable || error.kind === 'auth' });
-        const reason: UnavailableReason = {
-          code: unavailableCodeFor(error.kind),
-          message: error.message,
-          providerId: this.descriptor.id,
-          errorKind: error.kind,
-          retryable: error.retryable,
-          ...(error.retryAfterMs !== null ? { retryAfterMs: error.retryAfterMs } : {}),
-        };
-        return unavailable<T>(reason, { maxAgeSeconds });
       }
+      return unavailable<T>(
+        lastReason ?? {
+          code: 'provider_error',
+          message: `${this.descriptor.id}: read failed`,
+          providerId: this.descriptor.id,
+          errorKind: 'unknown',
+          retryable: false,
+        },
+        { maxAgeSeconds },
+      );
     });
   }
 }
 
 export interface ProviderDefinition {
   descriptor: ProviderDescriptor;
-  createClient(deps: ProviderClientDeps & { quotaLimits?: QuotaLimits }): ProviderClient;
+  createClient(deps: ProviderClientDeps): ProviderClient;
 }

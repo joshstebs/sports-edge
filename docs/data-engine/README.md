@@ -62,9 +62,17 @@ Every read returns a `DataEnvelope<T>`:
 ```
 
 - **`valid`** — data exists and is inside its window. Safe to price from.
-- **`stale`** — data exists but is outside the window. It is *returned*, labelled,
-  and must be shown as old. Callers get `isUsable(env) === false` for it, so
-  stale data cannot be used accidentally by a truthiness check.
+- **`stale`** — data exists but cannot be proven current: expired, **or the
+  timestamp is missing, unparseable, or far in the future**. It is *returned*,
+  labelled with `freshness.problem` (`missing` / `invalid` / `future` /
+  `expired`), and `isUsable(env)` is `false`, so stale data cannot be used
+  accidentally by a truthiness check.
+
+Freshness fails closed. A timestamp ahead of now by more than the skew tolerance
+(default 120 s) is rejected rather than clamped to age 0, and an absent or
+invalid timestamp is never treated as current — both would otherwise let a
+provider that stopped sending timestamps, or a clock jump, publish old data as
+live.
 - **`unavailable`** — no data, with a mandatory reason code. This is a normal
   response: off-season, missing key, exhausted budget and provider outage are all
   expected states that a UI must render honestly.
@@ -128,6 +136,30 @@ off-season league must not disable the provider for every other league).
   spent on routine refreshes. State is per UTC day and persists through a
   `QuotaStore`, so a restart does not refresh the budget.
 
+**Reservation is atomic, and fails closed.** A read → check → write sequence is
+not safe: two concurrent requests both read `credits: 9` against a limit of 10
+and both proceed. Reservations now run inside a serialized critical section, and
+delegate to the store when the store is atomic (`DurableObjectQuotaStore`), which
+is what makes the guarantee hold across isolates rather than just within one.
+`server/test/dataEngine.regression.test.ts` reproduces the old overspend first,
+then proves one winner out of five competing requests.
+
+Quota storage has two rules:
+
+1. **Fail closed.** If the store cannot be read or written, the reservation is
+   *refused* (`degraded: true`), never allowed. An unreadable budget is not an
+   unlimited budget, and a provider call is not made.
+2. **Be durable.** `MemoryQuotaStore` resets on every deploy, cold start and
+   crash. It is for development only. Production needs a Durable Object (or
+   another backend with compare-and-set); **KV alone is not sufficient**, because
+   it has no atomic read-modify-write — the regression suite demonstrates two
+   guards sharing KV both spending the last credit.
+
+Limits and reservation sizes are validated at construction and per call: any
+`NaN`, `Infinity`, negative, fractional or zero limit, and any reservation that
+is not a whole number ≥ 1, raises `QuotaConfigurationError`. Unchecked, a `NaN`
+limit makes every comparison false — which silently means "always allowed".
+
 ## 7. Health and monitoring
 
 `ProviderHealthMonitor` tracks requests, successes, failures, consecutive
@@ -162,9 +194,14 @@ The layer uses only `fetch`, `AbortSignal.timeout`, `Promise` and timers — no
 a Worker:
 
 1. pass `fetchImpl` if the runtime needs a binding-specific fetch;
-2. implement `CacheStore` over KV (and `QuotaStore` over KV or a Durable Object)
-   so cache and budget survive isolate restarts;
-3. construct one engine per isolate and reuse the clients.
+2. implement `CacheStore` over KV — cache entries are idempotent and getting one
+   wrong costs a request, not money;
+3. back `QuotaStore` with a **Durable Object**, not KV. The object serializes
+   reservations for one provider id, so two isolates cannot both spend the last
+   credit. `DurableObjectQuotaStore` is the client; the object calls
+   `applyReservation` and persists the returned usage, so client and server share
+   one definition of "does this fit" (see `docs/data-engine/integration.md`);
+4. construct one engine per isolate and reuse the clients.
 
 Nothing needs a long-lived process, a socket or a background timer, so cold
 starts are cheap and behaviour is identical on Vercel and Workers.
@@ -191,14 +228,15 @@ Not implemented, deliberately:
 
 ## 11. Tests
 
-`server/test/dataEngine.*.test.ts` — 43 cases, deterministic, no network, no keys:
+`server/test/dataEngine.*.test.ts` — 68 cases, deterministic, no network, no keys:
 
 | File | Covers |
 | --- | --- |
-| `dataEngine.contract.test.ts` | freshness boundaries, stale/unavailable semantics, league/team/market canonicalisation, stable ids |
+| `dataEngine.contract.test.ts` | freshness boundaries, fail-closed timestamps, stale/unavailable semantics, league/team/market canonicalisation, stable ids |
 | `dataEngine.cache.test.ts` | TTL, stale window, negative-result policy, dedupe, retry-after-failure, bounded store |
 | `dataEngine.guards.test.ts` | token bucket, request/credit budgets, UTC rollover, circuit open/half-open/close, error classification |
 | `dataEngine.adapter.test.ts` | full mapping, skipped-row reporting, timestamp fallbacks, cache hit, stale labelling, no-data, circuit trip, spend refusal, dedupe, HTTP classification, health report |
+| `dataEngine.regression.test.ts` | the independent-review findings: quota races, fail-closed freshness, durable quota, config validation, storage-failure refusal, cache isolation, oversized payloads, credential redaction, retry accounting, shadow path |
 
 Two bugs were found by these tests and fixed: a half-open circuit allowed a
 burst instead of one probe, and concurrent reads charged quota once per caller

@@ -5,21 +5,38 @@
  *
  * - `TokenBucket` protects a provider's *request rate* so a burst does not earn
  *   a 429 that then looks like an outage.
- * - `QuotaGuard` protects *money*. It tracks estimated credits per UTC day and
- *   refuses calls that would cross the configured ceiling. It refuses by design
- *   and reports `quota_exhausted` with the remaining budget, so the caller
- *   degrades to labelled-research output instead of spending silently.
+ * - `QuotaGuard` protects *money*. It reserves against a per-UTC-day budget and
+ *   refuses calls that would cross it, so the caller degrades to labelled
+ *   research output instead of spending silently.
  *
- * Both read time from an injected clock and persist through an injected store,
- * so behaviour is deterministic in tests and the state can live in KV on
- * Cloudflare rather than in process memory.
+ * Reservation correctness is the point of this module, so it is spelled out:
+ *
+ * - **No read/check/write race.** Reservations go through a single serialized
+ *   critical section per guard, and delegate to the store when the store is
+ *   atomic (a Durable Object). Two concurrent requests competing for the last
+ *   credit produce exactly one success.
+ * - **Fail closed on storage failure.** If the quota store cannot be read or
+ *   written, the answer is "refuse", never "allow": an unreadable budget is not
+ *   an unlimited budget. The refusal is marked `degraded`.
+ * - **Validated inputs.** Limits and reservation sizes are checked, because a
+ *   `NaN` limit makes every comparison false and silently disables the guard.
  */
 
 import type { ProviderErrorKind } from './errors.js';
+import {
+  MemoryQuotaStore,
+  applyReservation,
+  validateQuotaLimits,
+  validateReservation,
+  type QuotaLimits,
+  type QuotaStore,
+  type QuotaUsage,
+  type ReservationResult,
+} from './quotaStore.js';
 
-export interface GuardClock {
+export type GuardClock = {
   now(): number;
-}
+};
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
@@ -40,6 +57,8 @@ export interface TokenTakeResult {
   remaining: number;
 }
 
+const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
 export class TokenBucket {
   private readonly capacity: number;
   private readonly refillPerSecond: number;
@@ -48,12 +67,21 @@ export class TokenBucket {
   private lastRefillAt: number;
 
   constructor(opts: TokenBucketOptions) {
-    if (opts.capacity <= 0) throw new Error('TokenBucket capacity must be > 0');
-    if (opts.refillPerSecond <= 0) throw new Error('TokenBucket refillPerSecond must be > 0');
+    if (!isFiniteNumber(opts.capacity) || opts.capacity <= 0) {
+      throw new RangeError(`TokenBucket capacity must be a finite number > 0, received ${String(opts.capacity)}`);
+    }
+    if (!isFiniteNumber(opts.refillPerSecond) || opts.refillPerSecond <= 0) {
+      throw new RangeError(
+        `TokenBucket refillPerSecond must be a finite number > 0, received ${String(opts.refillPerSecond)}`,
+      );
+    }
     this.capacity = opts.capacity;
     this.refillPerSecond = opts.refillPerSecond;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.tokens = opts.initialTokens ?? opts.capacity;
+    if (!isFiniteNumber(this.tokens) || this.tokens < 0) {
+      throw new RangeError(`TokenBucket initialTokens must be a finite number >= 0, received ${String(opts.initialTokens)}`);
+    }
     this.lastRefillAt = this.clock.now();
   }
 
@@ -67,6 +95,9 @@ export class TokenBucket {
   }
 
   take(tokens = 1): TokenTakeResult {
+    if (!isFiniteNumber(tokens) || tokens <= 0) {
+      throw new RangeError(`TokenBucket.take requires a finite number > 0, received ${String(tokens)}`);
+    }
     this.refill();
     if (this.tokens >= tokens) {
       this.tokens -= tokens;
@@ -86,53 +117,6 @@ export class TokenBucket {
   }
 }
 
-export interface QuotaUsage {
-  /** UTC day the counters belong to, `YYYY-MM-DD`. */
-  day: string;
-  requests: number;
-  credits: number;
-}
-
-export interface QuotaLimits {
-  /** Max provider requests per UTC day. `null` = unlimited. */
-  dailyRequests: number | null;
-  /** Max estimated credits per UTC day. `null` = unlimited (no spend protection). */
-  dailyCredits: number | null;
-  /** Conservative estimate of what one call costs, in provider credits. */
-  creditsPerRequest: number;
-  /**
-   * Refuse once remaining credits fall below this, so the tail of the budget is
-   * never spent on routine refreshes. Mirrors SportsEdge's `remaining < 50` rule.
-   */
-  reserveCredits?: number;
-}
-
-export interface QuotaStore {
-  read(): Promise<QuotaUsage | null> | QuotaUsage | null;
-  write(usage: QuotaUsage): Promise<void> | void;
-}
-
-export class MemoryQuotaStore implements QuotaStore {
-  private usage: QuotaUsage | null = null;
-  read(): QuotaUsage | null {
-    return this.usage;
-  }
-  write(usage: QuotaUsage): void {
-    this.usage = { ...usage };
-  }
-}
-
-export type QuotaDecision =
-  | { allowed: true; usage: QuotaUsage; remainingCredits: number | null; remainingRequests: number | null }
-  | {
-      allowed: false;
-      code: Extract<ProviderErrorKind, 'quota_exhausted' | 'guard_blocked'>;
-      message: string;
-      usage: QuotaUsage;
-      remainingCredits: number | null;
-      remainingRequests: number | null;
-    };
-
 export interface QuotaGuardOptions {
   providerId: string;
   limits: QuotaLimits;
@@ -140,86 +124,137 @@ export interface QuotaGuardOptions {
   clock?: GuardClock;
 }
 
+export type QuotaDecision = ReservationResult;
+
 export class QuotaGuard {
   readonly providerId: string;
   private readonly limits: QuotaLimits;
   private readonly store: QuotaStore;
   private readonly clock: GuardClock;
+  /** Serializes reservations so no two critical sections can interleave. */
+  private lock: Promise<unknown> = Promise.resolve();
 
   constructor(opts: QuotaGuardOptions) {
     this.providerId = opts.providerId;
     this.limits = opts.limits;
+    // Validate once at construction: bad limits must fail loudly here, not
+    // silently make every comparison false at 3am.
+    validateQuotaLimits(opts.limits);
     this.store = opts.store ?? new MemoryQuotaStore();
     this.clock = opts.clock ?? { now: () => Date.now() };
   }
 
-  private async currentUsage(nowMs: number): Promise<QuotaUsage> {
-    const day = utcDay(nowMs);
-    const stored = await this.store.read();
-    if (!stored || stored.day !== day) return { day, requests: 0, credits: 0 };
-    return stored;
+  get storeKind(): QuotaStore['kind'] {
+    return this.store.kind;
   }
 
-  /** Check without consuming — for dashboards and pre-flight decisions. */
-  async peek(): Promise<QuotaDecision> {
-    return this.evaluate(1, false);
-  }
-
-  /** Consume one call's worth of budget if it fits. */
-  async reserve(requests = 1): Promise<QuotaDecision> {
-    return this.evaluate(requests, true);
-  }
-
-  private async evaluate(requests: number, commit: boolean): Promise<QuotaDecision> {
-    const nowMs = this.clock.now();
-    const usage = await this.currentUsage(nowMs);
-    const cost = requests * this.limits.creditsPerRequest;
-    const reserve = this.limits.reserveCredits ?? 0;
-
-    const remainingRequests =
-      this.limits.dailyRequests === null ? null : Math.max(0, this.limits.dailyRequests - usage.requests);
-    const remainingCredits =
-      this.limits.dailyCredits === null ? null : Math.max(0, this.limits.dailyCredits - usage.credits);
-
-    if (this.limits.dailyRequests !== null && usage.requests + requests > this.limits.dailyRequests) {
-      return {
-        allowed: false,
-        code: 'quota_exhausted',
-        message: `${this.providerId}: daily request budget exhausted (${usage.requests}/${this.limits.dailyRequests})`,
-        usage,
-        remainingCredits,
-        remainingRequests,
-      };
+  /** Run `fn` with exclusive access to the reservation path. */
+  private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.lock;
+    let release!: () => void;
+    this.lock = new Promise<void>((resolve) => (release = resolve));
+    await previous.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      release();
     }
-    if (
-      this.limits.dailyCredits !== null &&
-      usage.credits + cost + reserve > this.limits.dailyCredits
-    ) {
-      return {
-        allowed: false,
-        code: 'quota_exhausted',
-        message: `${this.providerId}: daily credit budget would be crossed (${usage.credits}+${cost}${
-          reserve ? `+${reserve} reserve` : ''
-        } > ${this.limits.dailyCredits})`,
-        usage,
-        remainingCredits,
-        remainingRequests,
-      };
-    }
+  }
 
-    const next: QuotaUsage = { day: usage.day, requests: usage.requests + requests, credits: usage.credits + cost };
-    if (commit) await this.store.write(next);
+  private refusal(day: string, message: string, code: ProviderErrorKind, usage?: QuotaUsage): ReservationResult {
     return {
-      allowed: true,
-      usage: commit ? next : usage,
-      remainingCredits: this.limits.dailyCredits === null ? null : Math.max(0, this.limits.dailyCredits - next.credits),
-      remainingRequests:
-        this.limits.dailyRequests === null ? null : Math.max(0, this.limits.dailyRequests - next.requests),
+      allowed: false,
+      code: code === 'quota_exhausted' ? 'quota_exhausted' : 'guard_blocked',
+      message: `${this.providerId}: ${message}`,
+      usage: usage ?? { day, requests: 0, credits: 0 },
+      remainingCredits: null,
+      remainingRequests: null,
+      degraded: true,
     };
   }
 
-  async snapshot(): Promise<{ providerId: string; usage: QuotaUsage; limits: QuotaLimits }> {
-    const usage = await this.currentUsage(this.clock.now());
-    return { providerId: this.providerId, usage, limits: this.limits };
+  /** Check without consuming — for dashboards and pre-flight decisions. */
+  async peek(requests = 1): Promise<ReservationResult> {
+    const day = utcDay(this.clock.now());
+    try {
+      validateReservation(requests);
+      const current = await this.store.read();
+      const result = applyReservation(current, { day, requests, limits: this.limits });
+      return { ...result, message: result.message ? `${this.providerId}: ${result.message}` : undefined };
+    } catch (error) {
+      // A peek cannot verify the budget, so it reports that rather than guessing.
+      return this.refusal(day, `quota store unavailable: ${(error as Error).message}`, 'guard_blocked');
+    }
+  }
+
+  /**
+   * Consume one call's worth of budget if it fits. Atomic with respect to other
+   * reservations through this guard, and through the store when it is atomic.
+   */
+  async reserve(requests = 1): Promise<ReservationResult> {
+    validateReservation(requests);
+    const day = utcDay(this.clock.now());
+
+    return this.withLock(async () => {
+      try {
+        if (this.store.reserve) {
+          const result = await this.store.reserve({ day, requests, limits: this.limits });
+          return { ...result, message: result.message ? `${this.providerId}: ${result.message}` : undefined };
+        }
+
+        const current = await this.store.read();
+        const result = applyReservation(current, { day, requests, limits: this.limits });
+        if (result.allowed) {
+          await this.store.write(result.usage);
+        }
+        return { ...result, message: result.message ? `${this.providerId}: ${result.message}` : undefined };
+      } catch (error) {
+        // Fail closed. An unreadable or unwritable budget is not an unlimited one.
+        return this.refusal(day, `quota store unavailable — refusing to spend: ${(error as Error).message}`, 'guard_blocked');
+      }
+    });
+  }
+
+  async snapshot(): Promise<{ providerId: string; usage: QuotaUsage; limits: QuotaLimits; storeKind: QuotaStore['kind']; storeReadable: boolean }> {
+    const day = utcDay(this.clock.now());
+    try {
+      const usage = await this.store.read();
+      return {
+        providerId: this.providerId,
+        usage: usage ?? { day, requests: 0, credits: 0 },
+        limits: this.limits,
+        storeKind: this.store.kind,
+        storeReadable: true,
+      };
+    } catch {
+      return {
+        providerId: this.providerId,
+        usage: { day, requests: 0, credits: 0 },
+        limits: this.limits,
+        storeKind: this.store.kind,
+        storeReadable: false,
+      };
+    }
   }
 }
+
+export {
+  MemoryQuotaStore,
+  DurableObjectQuotaStore,
+  applyReservation,
+  validateQuotaLimits,
+  validateReservation,
+  QuotaConfigurationError,
+} from './quotaStore.js';
+export type {
+  QuotaLimits,
+  QuotaStore,
+  QuotaUsage,
+  ReservationResult,
+  ReservationRequest,
+  QuotaObjectStub,
+  QuotaDenialCode,
+} from './quotaStore.js';
+
+/** Re-exported for callers that imported the type from this module before. */
+export type { QuotaStore as QuotaStoreContract } from './quotaStore.js';

@@ -128,6 +128,76 @@ synthesises data. When the layer eventually replaces the legacy chain, PR #62's
 fixes are the reference for what "correct" looks like per provider
 (NHL sport key, empty-bookmaker handling, unavailable-vs-not-found).
 
+## 5b. Durable quota backend (required before enabling in any fleet)
+
+`MemoryQuotaStore` resets on deploy, cold start and crash, and a per-instance lock
+does not coordinate isolates. Before spending real money in more than one
+process, back quota with a Durable Object:
+
+```ts
+// worker entry: export the class, bind it in wrangler as QUOTA
+import { applyReservation, type QuotaUsage } from './lib/dataEngine/quotaStore.js';
+
+export class QuotaDurableObject {
+  constructor(private state: DurableObjectState) {}
+
+  async fetch(request: Request): Promise<Response> {
+    const key = 'usage';
+    if (request.method === 'GET') {
+      return Response.json((await this.state.storage.get<QuotaUsage>(key)) ?? null);
+    }
+    const body = await request.json();           // { day, requests, limits }
+    const current = (await this.state.storage.get<QuotaUsage>(key)) ?? null;
+    const result = applyReservation(current, body);
+    if (result.allowed) await this.state.storage.put(key, result.usage);
+    return Response.json(result);
+  }
+}
+```
+
+Client side, one store per provider id:
+
+```ts
+const id = env.QUOTA.idFromName(`the-odds-api:${league}`);
+const quotaStore = new DurableObjectQuotaStore(env.QUOTA.get(id), `the-odds-api:${league}`);
+```
+
+Rules that make this correct rather than decorative:
+
+- **The object is the lock.** Every reservation for one provider id goes through
+  one object, so concurrent isolates serialize. Two objects for the same budget
+  (different names) reintroduce the race.
+- **KV is not a quota backend.** It has no compare-and-set; two isolates can read
+  the same value and both write. KV is fine for the cache (idempotent, best
+  effort).
+- **Fail closed.** `QuotaGuard` refuses when the store throws, and refuses when
+  the object returns a malformed body. A store outage costs throughput, never
+  budget.
+- **No `write()` on the atomic path.** With an atomic store, the write happens
+  inside `reserve()`; `DurableObjectQuotaStore.write()` throws to make an
+  accidental bypass loud.
+
+Deploying that object is a Cloudflare configuration change, not part of this PR:
+nothing is provisioned, and the default remains the in-process store with the
+shadow path disabled.
+
+## 5c. Exercising the engine without replacing the provider chain
+
+The integration is optional and **off by default**:
+
+```
+DATA_ENGINE_SHADOW=true   # any other value, including unset, keeps it disabled
+```
+
+`GET /api/data/shadow?league=nba` then returns one engine read — the envelope,
+including `status`, `freshness.problem` and provenance — and nothing in the picks
+pipeline consumes it. Disabled, the endpoint answers 404 and contacts no provider,
+so it cannot spend budget by accident. Supported leagues: `mlb`, `nba`, `nfl`,
+`nhl`; anything else is rejected rather than guessed.
+
+This is the recommended way to compare the engine against the legacy chain on
+live data before either replaces the other.
+
 ## 6. Operating it
 
 - **Freshness:** `quoteMaxAgeSeconds` per provider descriptor (The Odds API: 900).
@@ -151,7 +221,11 @@ layer. No schema, storage, provider or pick-gating behaviour changes.
 
 ```
 npx tsc -p server/tsconfig.json --noEmit     0 errors
-node --import tsx --test test/dataEngine.*   43 pass, 0 fail
+npx tsc --noEmit -p tsconfig.json           0 errors
+npm run build:server                        exit 0
+npm run build                               exit 0
+node --import tsx --test test/dataEngine.*   68 pass, 0 fail
+npm test                                    372 pass, 0 fail
 ```
 
 Not verified, and not claimed: live provider responses, real odds, or the effect

@@ -72,7 +72,12 @@ export interface MapOptions {
   providerId?: string;
   /** Used only when the provider supplies no observation timestamp. */
   retrievedAt: string;
+  /** Safety cap: a payload this large is a broken response, not a slate. */
+  maxQuotes?: number;
 }
+
+/** Above this, a response is treated as malformed rather than mapped. */
+export const DEFAULT_MAX_QUOTES_PER_RESPONSE = 5000;
 
 function isFinitePrice(price: unknown): price is number {
   return typeof price === 'number' && Number.isFinite(price) && price !== 0;
@@ -217,6 +222,15 @@ export function mapOddsApiEvents(raw: unknown, opts: MapOptions): MappedOddsApi 
         }
       }
     }
+  }
+
+  const maxQuotes = opts.maxQuotes ?? DEFAULT_MAX_QUOTES_PER_RESPONSE;
+  if (quotes.length > maxQuotes) {
+    throw new ProviderError({
+      kind: 'invalid_payload',
+      message: `${providerId}: ${quotes.length} quotes exceeds the ${maxQuotes} safety limit for one response`,
+      providerId,
+    });
   }
 
   return { games, quotes, skipped, timestampFallbacks, oldestCapturedAt: oldest };

@@ -129,12 +129,32 @@ export function httpStatusToRetryAfterMs(status: number, headerValue?: string | 
   return undefined;
 }
 
+/**
+ * Strip anything that looks like a credential from text that may be logged or
+ * returned. Provider errors carry request URLs, and most odds APIs put the key
+ * in the query string, so redaction is applied at the error boundary rather
+ * than trusting every call site to remember.
+ */
+const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/((?:api[_-]?key|apikey|token|password|secret)\s*=\s*)[^&\s"'`]+/gi, '$1[redacted]'],
+  [/(["']?(?:api[_-]?key|apikey|token|password|secret|authorization)["']?\s*[:=]\s*["'])[^"']{6,}/gi, '$1[redacted]'],
+  [/github_pat_[A-Za-z0-9_]+/g, '[redacted]'],
+  [/\bgh[pousr]_[A-Za-z0-9]{10,}\b/g, '[redacted]'],
+  [/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer [redacted]'],
+];
+
+export function redactSecrets(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of SECRET_PATTERNS) out = out.replace(pattern, replacement);
+  return out;
+}
+
 /** Normalise anything thrown by an adapter into a `ProviderError`. */
 export function toProviderError(err: unknown, providerId: string): ProviderError {
   if (err instanceof ProviderError) return err;
   const anyErr = err as { name?: string; message?: string; cause?: { name?: string } };
   const name = anyErr?.name ?? '';
-  const message = anyErr?.message ?? String(err);
+  const message = redactSecrets(anyErr?.message ?? String(err));
   if (name === 'AbortError' || name === 'TimeoutError' || /abort|timed? ?out/i.test(message)) {
     return new ProviderError({ kind: 'timeout', message: `timeout: ${message}`, providerId, cause: err });
   }

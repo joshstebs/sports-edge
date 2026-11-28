@@ -12,8 +12,15 @@
 
 import { MemoryCacheStore, TtlCache, systemClock, type CacheStore, type CacheClock } from './cache.js';
 import { HealthRegistry, type ProviderHealthSnapshot } from './health.js';
-import { QuotaGuard, TokenBucket, type QuotaLimits, type QuotaUsage } from './rateLimit.js';
-import { ProviderClient, type FetchLike, type LoadedData, type ProviderClientDeps } from './provider.js';
+import { QuotaGuard, TokenBucket, type QuotaLimits, type QuotaStore, type QuotaUsage } from './rateLimit.js';
+import {
+  ProviderClient,
+  type FetchLike,
+  type LoadedData,
+  type ProviderClientDeps,
+  type ProviderReadOptions,
+} from './provider.js';
+import type { DataEnvelope } from './state.js';
 import type { LeagueId, ProviderDescriptor } from './types.js';
 import { createTheOddsApiAdapter, THE_ODDS_API_DESCRIPTOR } from './adapters/theOddsApi.js';
 import { FIXTURE_PROVIDER, theOddsApiFixture } from './adapters/fixtures.js';
@@ -30,12 +37,15 @@ export * from './provider.js';
 export * from './analyticsBridge.js';
 export * from './adapters/theOddsApi.js';
 export * from './adapters/fixtures.js';
+export * from './shadow.js';
 
 /** A provider ready to be registered, with its own guard configuration. */
 export interface EngineProvider {
   descriptor: ProviderDescriptor;
   load: () => Promise<LoadedData<MappedOddsApi>>;
   quota?: QuotaLimits;
+  /** Durable/atomic quota backend; defaults to an in-process store (dev only). */
+  quotaStore?: QuotaStore;
   requestRate?: { capacity: number; refillPerSecond: number };
 }
 
@@ -68,6 +78,12 @@ export interface DataEngine {
   health: HealthRegistry;
   provider(providerId: string): ProviderClient | undefined;
   providerIds(): string[];
+  /**
+   * Read through a registered provider, using the loader it was registered with.
+   * Callers never supply a loader here, so cache, guards and health cannot be
+   * bypassed by passing a different one.
+   */
+  read<T>(providerId: string, opts: ProviderReadOptions): Promise<DataEnvelope<T>>;
   report(): Promise<EngineHealthReport>;
 }
 
@@ -81,12 +97,21 @@ export function createDataEngine(opts: DataEngineOptions): DataEngine {
     clock: { now: () => clock.now() },
   });
   const clients = new Map<string, ProviderClient>();
+  const loaders = new Map<string, () => Promise<LoadedData<unknown>>>();
   const quotas = new Map<string, QuotaGuard>();
   const limiters = new Map<string, TokenBucket>();
 
   for (const provider of opts.providers) {
     const id = provider.descriptor.id;
-    const quota = provider.quota ? new QuotaGuard({ providerId: id, limits: provider.quota, clock: { now: () => clock.now() } }) : null;
+    loaders.set(id, provider.load as () => Promise<LoadedData<unknown>>);
+    const quota = provider.quota
+      ? new QuotaGuard({
+          providerId: id,
+          limits: provider.quota,
+          ...(provider.quotaStore ? { store: provider.quotaStore } : {}),
+          clock: { now: () => clock.now() },
+        })
+      : null;
     const limiter = provider.requestRate ? new TokenBucket({ ...provider.requestRate, clock: { now: () => clock.now() } }) : null;
     if (quota) quotas.set(id, quota);
     if (limiter) limiters.set(id, limiter);
@@ -108,6 +133,12 @@ export function createDataEngine(opts: DataEngineOptions): DataEngine {
     health,
     provider: (providerId) => clients.get(providerId),
     providerIds: () => [...clients.keys()],
+    read: async <T>(providerId: string, readOpts: ProviderReadOptions): Promise<DataEnvelope<T>> => {
+      const client = clients.get(providerId);
+      const loader = loaders.get(providerId);
+      if (!client || !loader) throw new Error(`unknown provider "${providerId}"`);
+      return client.read<T>(loader as () => Promise<LoadedData<T>>, readOpts);
+    },
     report: async () => {
       const providers: EngineHealthReport['providers'] = [];
       for (const provider of opts.providers) {

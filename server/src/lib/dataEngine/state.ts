@@ -1,15 +1,22 @@
 /**
  * The valid / stale / unavailable distinction.
  *
- * This is the whole point of the engine's response shape. SportsEdge already
- * fails closed on old prices; making that explicit in a shared type is what lets
- * four apps agree on "can this number be shown, or must it be shown as old?".
- *
- * - `valid`       data exists and is inside its freshness window.
- * - `stale`       data exists but is older than the window. Returned, labelled,
- *                 never silently presented as current.
+ * - `valid`       data exists, the timestamp is usable, and it is inside the
+ *                 freshness window.
+ * - `stale`       data exists but cannot be proven current: expired, or the
+ *                 timestamp is missing, unparseable, or far in the future. It is
+ *                 returned and labelled — never silently presented as current.
  * - `unavailable` no usable data. `reason` is mandatory and is a normal,
- *                 expected response, not an error condition.
+ *                 expected response.
+ *
+ * Freshness fails closed. The earlier behaviour — treating an absent or invalid
+ * timestamp as `valid`, and clamping a future timestamp to age 0 — meant a
+ * provider that stopped sending timestamps, or a clock that jumped, produced
+ * data labelled current. Now an unprovable timestamp is `stale` with a
+ * `freshness.problem` code, so the reason is visible in the payload.
+ *
+ * A small amount of future skew is tolerated (default 120 s) because provider
+ * clocks drift; beyond that the timestamp is rejected rather than clamped.
  */
 
 import type { ProviderErrorKind } from './errors.js';
@@ -17,12 +24,21 @@ import type { Provenance } from './types.js';
 
 export type DataStatus = 'valid' | 'stale' | 'unavailable';
 
+/** Why a freshness assessment could not confirm the data is current. */
+export type FreshnessProblem = 'missing' | 'invalid' | 'future' | 'expired' | null;
+
+export const DEFAULT_CLOCK_SKEW_TOLERANCE_SECONDS = 120;
+
 export interface Freshness {
-  /** Age of the observation in seconds; `null` when the provider gave no timestamp. */
+  /** Age of the observation in seconds; `null` when no trustworthy timestamp. */
   ageSeconds: number | null;
   maxAgeSeconds: number;
   /** The observation timestamp freshness was measured from. */
   capturedAt: string | null;
+  /** `null` only when the data is provably inside its window. */
+  problem: FreshnessProblem;
+  /** Seconds the timestamp sits in the future, when `problem === 'future'`. */
+  clockSkewSeconds: number | null;
 }
 
 export type UnavailableCode =
@@ -61,20 +77,78 @@ export interface DataEnvelope<T> {
   degraded: DegradedNote[];
 }
 
-/** Seconds between a capture time and `now`; `null` if the timestamp is unusable. */
+function assertMaxAge(maxAgeSeconds: number): void {
+  if (typeof maxAgeSeconds !== 'number' || !Number.isFinite(maxAgeSeconds) || maxAgeSeconds < 0) {
+    throw new RangeError(`maxAgeSeconds must be a finite number >= 0, received ${String(maxAgeSeconds)}`);
+  }
+}
+
+function assertSkew(skewSeconds: number): void {
+  if (typeof skewSeconds !== 'number' || !Number.isFinite(skewSeconds) || skewSeconds < 0) {
+    throw new RangeError(`clockSkewToleranceSeconds must be a finite number >= 0, received ${String(skewSeconds)}`);
+  }
+}
+
+/**
+ * Assess one observation. Pure: the caller supplies `nowMs`.
+ *
+ * Rules, in order:
+ *   - no timestamp            -> `missing`
+ *   - unparseable timestamp   -> `invalid`
+ *   - ahead by more than skew -> `future` (rejected, not clamped)
+ *   - ahead within skew       -> tolerated, age 0
+ *   - older than the window   -> `expired`
+ *   - otherwise               -> clean, with a numeric age
+ */
+export function assessFreshness(
+  capturedAt: string | null | undefined,
+  nowMs: number,
+  maxAgeSeconds: number,
+  clockSkewToleranceSeconds = DEFAULT_CLOCK_SKEW_TOLERANCE_SECONDS,
+): Freshness {
+  assertMaxAge(maxAgeSeconds);
+  assertSkew(clockSkewToleranceSeconds);
+  if (!Number.isFinite(nowMs)) throw new RangeError(`nowMs must be a finite number, received ${String(nowMs)}`);
+
+  const base: Freshness = {
+    ageSeconds: null,
+    maxAgeSeconds,
+    capturedAt: capturedAt ?? null,
+    problem: null,
+    clockSkewSeconds: null,
+  };
+
+  if (capturedAt === null || capturedAt === undefined || capturedAt === '') {
+    return { ...base, problem: 'missing' };
+  }
+  const parsed = typeof capturedAt === 'string' ? Date.parse(capturedAt) : Number.NaN;
+  if (!Number.isFinite(parsed)) {
+    return { ...base, problem: 'invalid' };
+  }
+
+  const rawAge = (nowMs - parsed) / 1000;
+  if (rawAge < -clockSkewToleranceSeconds) {
+    return { ...base, problem: 'future', clockSkewSeconds: Math.round(-rawAge) };
+  }
+  const ageSeconds = Math.max(0, Math.round(rawAge));
+  if (ageSeconds > maxAgeSeconds) {
+    return { ...base, ageSeconds, problem: 'expired' };
+  }
+  return { ...base, ageSeconds, problem: null };
+}
+
+/** Seconds between a capture time and `now`; `null` if there is no usable timestamp. */
 export function ageSeconds(capturedAt: string | null | undefined, nowMs: number): number | null {
-  if (!capturedAt) return null;
-  const at = Date.parse(capturedAt);
-  if (!Number.isFinite(at)) return null;
-  return Math.max(0, Math.round((nowMs - at) / 1000));
+  return assessFreshness(capturedAt, nowMs, Number.MAX_SAFE_INTEGER).ageSeconds;
 }
 
 export function freshnessOf(
   capturedAt: string | null | undefined,
   nowMs: number,
   maxAgeSeconds: number,
+  clockSkewToleranceSeconds = DEFAULT_CLOCK_SKEW_TOLERANCE_SECONDS,
 ): Freshness {
-  return { ageSeconds: ageSeconds(capturedAt, nowMs), maxAgeSeconds, capturedAt: capturedAt ?? null };
+  return assessFreshness(capturedAt, nowMs, maxAgeSeconds, clockSkewToleranceSeconds);
 }
 
 export interface EnvelopeOptions {
@@ -83,17 +157,22 @@ export interface EnvelopeOptions {
   maxAgeSeconds: number;
   provenance?: Provenance | null;
   degraded?: DegradedNote[];
+  clockSkewToleranceSeconds?: number;
 }
 
 /**
- * Wrap data that exists. The caller does not choose valid-vs-stale: the age
- * decides, so no adapter can label an hour-old price "live".
+ * Wrap data that exists. The caller does not choose valid-vs-stale: the
+ * timestamp decides, and an unprovable timestamp is stale by default.
  */
 export function envelopeFor<T>(data: T, opts: EnvelopeOptions): DataEnvelope<T> {
-  const freshness = freshnessOf(opts.capturedAt ?? opts.provenance?.observedAt ?? null, opts.nowMs, opts.maxAgeSeconds);
-  const status: DataStatus = freshness.ageSeconds !== null && freshness.ageSeconds > opts.maxAgeSeconds ? 'stale' : 'valid';
+  const freshness = assessFreshness(
+    opts.capturedAt ?? opts.provenance?.observedAt ?? null,
+    opts.nowMs,
+    opts.maxAgeSeconds,
+    opts.clockSkewToleranceSeconds ?? DEFAULT_CLOCK_SKEW_TOLERANCE_SECONDS,
+  );
   return {
-    status,
+    status: freshness.problem === null ? 'valid' : 'stale',
     data,
     freshness,
     reason: null,
@@ -109,16 +188,16 @@ export function unavailable<T>(
   return {
     status: 'unavailable',
     data: null,
-    freshness: { ageSeconds: null, maxAgeSeconds: opts.maxAgeSeconds ?? 0, capturedAt: null },
+    freshness: { ageSeconds: null, maxAgeSeconds: opts.maxAgeSeconds ?? 0, capturedAt: null, problem: 'missing', clockSkewSeconds: null },
     reason,
     provenance: null,
     degraded: opts.degraded ?? [],
   };
 }
 
-/** True only for usable, in-window data. Stale data must be handled explicitly. */
+/** True only for usable, in-window, provably current data. */
 export function isUsable<T>(env: DataEnvelope<T>): env is DataEnvelope<T> & { data: T; status: 'valid' } {
-  return env.status === 'valid' && env.data !== null;
+  return env.status === 'valid' && env.data !== null && env.freshness.problem === null;
 }
 
 /** True when there is an observation, in-window or not. */
