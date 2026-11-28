@@ -302,7 +302,12 @@ export async function getOdds(config: OddsProviderConfig): Promise<GameOdds[]> {
     fetchRundownOdds(config.sports.map(s => s.toLowerCase())).catch(() => [] as GameOdds[]),
   ]);
   const data = mergeGameOdds(primary, rundown);
-  oddsCache.set(cacheKey, { data, expires: Date.now() + CACHE_TTL });
+  // Never cache an empty board. A transient provider outage would otherwise be
+  // locked in for the whole TTL and read as "no odds available" to later
+  // callers; an empty result must make the next caller retry instead.
+  if (data.length > 0) {
+    oddsCache.set(cacheKey, { data, expires: Date.now() + CACHE_TTL });
+  }
   return data;
 }
 
