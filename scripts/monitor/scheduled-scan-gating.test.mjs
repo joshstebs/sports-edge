@@ -25,7 +25,20 @@ test('each security scan runs on any delivered schedule event or manual dispatch
   }
 });
 
-test('hourly and daily schedules remain configured for trigger redundancy', () => {
-  assert.match(workflow, /cron: '11 \* \* \* \*'/);
-  assert.match(workflow, /cron: '37 4 \* \* \*'/);
+// Automatic monitoring was paused on purpose alongside the pilot pause, so the
+// workflow no longer carries cron triggers. This asserts that state instead of
+// the old hourly/daily redundancy: if someone re-enables the schedules they must
+// do it deliberately, and the step-level `if:` gating above already covers the
+// case where schedule events come back.
+test('automatic schedules stay paused while manual dispatch remains available', () => {
+  assert.match(
+    workflow,
+    /^on:\n {2}workflow_dispatch:\n/m,
+    'Manual dispatch must stay available while automatic monitoring is paused',
+  );
+  assert.doesNotMatch(
+    workflow,
+    /cron:/,
+    'Automatic monitoring is paused; re-enable cron triggers only deliberately',
+  );
 });
