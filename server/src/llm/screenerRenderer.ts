@@ -1,4 +1,3 @@
-import { supportsResearchFallback } from '../models/playerPropModel.js';
 import { guardLegs } from '../lib/sgpLegGuard.js';
 
 export function marketLabel(value: unknown): string {
