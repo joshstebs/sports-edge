@@ -198,7 +198,12 @@ export function applyReservation(current: QuotaUsage | null, req: ReservationReq
  * process only — correct for one instance, not for a fleet.
  */
 export interface QuotaStore {
-  readonly kind: 'memory' | 'kv' | 'atomic';
+  /**
+   * `refusing` is a store that always throws. It exists so a shared environment
+   * with no durable backend is *not* served by an in-process counter: see
+   * `quotaHttp.ts`.
+   */
+  readonly kind: 'memory' | 'kv' | 'atomic' | 'refusing';
   read(): Promise<QuotaUsage | null> | QuotaUsage | null;
   write(usage: QuotaUsage): Promise<void> | void;
   reserve?(req: ReservationRequest): Promise<ReservationResult>;
@@ -250,7 +255,7 @@ export class DurableObjectQuotaStore implements QuotaStore {
   }
 
   async reserve(req: ReservationRequest): Promise<ReservationResult> {
-    const response = await this.stub.fetch(`https://quota.internal/${encodeURIComponent(this.providerId)}/reserve`, {
+    const response = await this.stub.fetch(`https://quota.internal/accounts/${encodeURIComponent(this.providerId)}/reserve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(req),
@@ -267,7 +272,7 @@ export class DurableObjectQuotaStore implements QuotaStore {
   }
 
   async read(): Promise<QuotaUsage | null> {
-    const response = await this.stub.fetch(`https://quota.internal/${encodeURIComponent(this.providerId)}/usage`, {
+    const response = await this.stub.fetch(`https://quota.internal/accounts/${encodeURIComponent(this.providerId)}/usage`, {
       method: 'GET',
     });
     if (!response.ok) return null;
