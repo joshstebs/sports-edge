@@ -1238,12 +1238,12 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     league: sport,
     date,
     modelEvaluations: evaluated.length,
-    qualifiedCandidates: deduped.length,
+    qualifiedCandidates: deduped.kept.length,
     verifiedCandidates: payload.slate.verifiedCandidates,
     researchCandidates: payload.slate.researchCandidates,
     priceProviderAvailable: Boolean(sharpPrices.available),
     priceProviderReason: sharpPrices.available ? null : (sharpPrices.reason ?? 'unavailable'),
-    gates,
+    gates: { ...(gates as unknown as Record<string, number>) },
   });
   if (!lineupPosted) {
     payload.warning = sport === 'mlb'

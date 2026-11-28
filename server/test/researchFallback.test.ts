@@ -77,8 +77,8 @@ test('research fallback covers every supported league and nothing else', () => {
 test('an MLB row with no price renders as a labelled research pick, not a bet', () => {
   const output = renderScreenerSummaryBlocks([researchCandidate('mlb')], 3, meta);
   assert.match(output, /No verified sportsbook picks were found/);
-  assert.match(output, /Research-only statistical picks — NOT verified sportsbook lines/);
-  assert.match(output, /\*\*Research Pick — Odds Unavailable\*\*/);
+  assert.match(output, /Research candidates — NOT verified sportsbook lines/);
+  assert.match(output, /\*\*Research Candidate — Odds Unavailable\*\*/);
   assert.match(output, /PRE-LINEUP \/ PROVISIONAL/);
   // No price, no price-derived claim, no sizing.
   assert.ok(!output.includes('PRIMARY / CONSENSUS LINE'), 'research rows must not claim a book line');
@@ -97,7 +97,7 @@ test('MLB and NHL research rows never reach the slip or the ledger', () => {
   assert.ok(!output.includes('```sgp'), 'a research row must not become an sgp leg');
   assert.ok(!output.includes('[PREDICTION_LOG]'), 'a research row must not be persisted as a prediction');
   assert.match(output, /Auston Matthews/, 'the NHL research row is shown');
-  assert.match(output, /excluded from slips, odds verification and the verified performance ledger/);
+  assert.match(output, /excluded from slips, odds verification, the verified performance ledger and stake sizing/);
 });
 
 test('display selection keeps unpriced MLB/NHL research rows but drops unmarked or game-market rows', () => {
@@ -144,7 +144,7 @@ test('the ordinary-pick response shows MLB research candidates and states the sh
     meta,
     shortfallReasons: ['3 lacked a current sportsbook line and price'],
   });
-  assert.match(text, /Research Pick — Odds Unavailable/);
+  assert.match(text, /Research Candidate — Odds Unavailable/);
   assert.match(text, /Verification shortfall:\*\* 0 of 3 requested verified picks/);
   assert.match(text, /not a sportsbook recommendation/);
   assert.match(text, /No picks were invented to fill the request/);
