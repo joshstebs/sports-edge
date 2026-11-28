@@ -21,6 +21,8 @@ const SPORT_KEYS: Record<string, string> = {
   football: 'americanfootball_nfl',
   nba: 'basketball_nba',
   basketball: 'basketball_nba',
+  nhl: 'icehockey_nhl',
+  hockey: 'icehockey_nhl',
 };
 
 let remaining: number | null = null;
@@ -225,13 +227,19 @@ export async function getEventProps(
       }
       return { available: false, reason: `props HTTP ${status}` };
     }
-    if (Array.isArray(body) && body.length === 0) return { available: false, reason: 'no prop markets for this event' };
-    const bm = body?.bookmakers?.[0];
-    const markets = (bm?.markets ?? []).map((m: any) => ({
+    // The event-odds endpoint returns a single OBJECT (see header comment), so an
+    // Array.isArray check can never fire. Empty bookmakers must read as
+    // unavailable, not as available with zero markets.
+    const bookmakers: any[] = Array.isArray(body?.bookmakers)
+      ? body.bookmakers
+      : Array.isArray(body) ? [] : (body?.bookmakers ?? []);
+    if (bookmakers.length === 0) return { available: false, reason: 'no prop markets offered for this event' };
+    const bm = bookmakers[0];
+    const markets = (bm.markets ?? []).map((m: any) => ({
       key: m.key,
       outcomes: (m.outcomes ?? []).map((o: any) => ({ name: o.name, point: o.point ?? null, price: o.price, impliedProbPct: o.price != null ? americanImplied(o.price) : null })),
     }));
-    return { available: true, reason: `bookmaker: ${bm?.title ?? 'n/a'}`, markets };
+    return { available: true, reason: `bookmaker: ${bm.title ?? 'n/a'}`, markets };
   } catch (e) {
     return { available: false, reason: `props fetch failed: ${(e as Error).message}` };
   }

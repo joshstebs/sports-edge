@@ -186,7 +186,17 @@ export async function findPlayer(
     let hit = flat.find((p) => normalizeName(p.displayName) === target);
     if (!hit) hit = flat.find((p) => normalizeName(p.displayName).includes(target));
     const coverage = { teams: teams.length, succeeded, failed: teams.length - succeeded };
-    if (!hit) return { available: false, reason: `no "${name}" found in ${sport} rosters`, coverage };
+    // Distinguish "data unavailable" from "player genuinely absent": if every
+    // roster fetch failed we never looked at real rosters, so "not found" would
+    // be a false claim about the player.
+    if (!hit && succeeded === 0 && teams.length > 0) {
+      return {
+        available: false,
+        reason: `ESPN roster data unavailable (0 of ${teams.length} team rosters fetched); player lookup could not be performed`,
+        coverage,
+      };
+    }
+    if (!hit) return { available: false, reason: `no "${name}" found in ${sport} rosters (${succeeded} of ${teams.length} team rosters fetched)`, coverage };
     return {
       available: true,
       coverage,
