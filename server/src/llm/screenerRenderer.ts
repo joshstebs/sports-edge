@@ -46,17 +46,20 @@ function lineLabel(candidate: any): string {
 }
 
 /**
- * A player prop may be displayed as a research-only statistical pick in every
- * supported league (MLB, NFL, NBA, NHL) when no verified price exists. Only an
- * explicit research marker qualifies: an unpriced or stale offer in a direct
- * fixture stays in the verified pool so downstream line verification can block
- * it rather than silently re-labeling it as research. Game markets are always
+ * A player prop may be displayed as a research candidate in every supported
+ * league (MLB, NFL, NBA, NHL) when no verified price exists. An explicit research
+ * marker qualifies. Defense in depth: a row carrying an explicit non-positive
+ * modeled edge is also research, even if a caller failed to mark it — a
+ * zero/negative edge is not a recommendation at any price. A row with no edge
+ * information at all stays in the verified pool so downstream line verification
+ * blocks it rather than silently re-labeling it. Game markets are always
  * excluded — a moneyline without a price is an opinion, not a research row.
  */
 function isResearchCandidate(candidate: any): boolean {
   if (isGameMarket(candidate)) return false;
-  if (!supportsResearchFallback(candidate?.sport)) return false;
-  return candidate?.recommendationType === 'research' || candidate?.researchOnly === true;
+  if (candidate?.recommendationType === 'research' || candidate?.researchOnly === true) return true;
+  const edge = candidate?.estimatedEdge;
+  return edge != null && Number.isFinite(Number(edge)) && Number(edge) <= 0;
 }
 
 function statNumber(value: unknown, digits = 1): string {
@@ -80,7 +83,7 @@ function renderResearchCandidate(candidate: any, index: number): string[] {
   ).trim();
   const gameDate = candidate?.gameDate ?? candidate?.eventDate;
   const lines: string[] = [
-    `${index + 1}. **${candidate?.player ?? 'Player'}** (${matchup}${gameDate ? ` · ${gameDate}` : ''}) — ${direction} ${statNumber(threshold)} ${market} — **Research Pick — Odds Unavailable**`,
+    `${index + 1}. **${candidate?.player ?? 'Player'}** (${matchup}${gameDate ? ` · ${gameDate}` : ''}) — ${direction} ${statNumber(threshold)} ${market} — **Research Candidate — Odds Unavailable**`,
   ];
   // MLB research rows can be built before the official batting order posts.
   // Say so rather than letting a pre-lineup row read like a confirmed starter.
@@ -325,7 +328,7 @@ export function renderScreenerSummaryBlocks(
 
   if (researchTop.length) {
     output.push('');
-    output.push('**Research-only statistical picks — NOT verified sportsbook lines.**');
+    output.push('**Research candidates — NOT verified sportsbook lines.**');
     output.push('_MLB, NFL, NBA and NHL players can appear here when no verified sportsbook price with positive modeled edge exists. These players did not have one, so no odds, implied probability, EV or Kelly stake are shown — none are invented. The thresholds below are historical research labels built from official game logs, not bettable lines._');
     output.push('');
     researchTop.forEach((candidate, index) => {
@@ -352,7 +355,7 @@ export function renderScreenerSummaryBlocks(
     if (Number(g.duplicatePlayer ?? 0) > 0) gateParts.push(`${g.duplicatePlayer} were dropped as a second market for an already-selected player`);
     if (Number(g.playersWithoutSupportedMarkets ?? 0) > 0) gateParts.push(`${g.playersWithoutSupportedMarkets} had no supported market for their position`);
     const providerNote = meta?.priceProviderAvailable === false
-      ? ` No live odds provider returned prices (${meta?.priceProviderReason ?? 'unavailable'}), so only research-only picks were possible.`
+      ? ` No live odds provider returned prices (${meta?.priceProviderReason ?? 'unavailable'}), so only research candidates were possible.`
       : '';
     const gateNote = gateParts.length ? ` Gate detail: ${gateParts.join('; ')}.` : '';
     const diagnosisNote = meta?.diagnosis?.message ? ` ${meta.diagnosis.message}` : '';
@@ -361,7 +364,7 @@ export function renderScreenerSummaryBlocks(
   output.push('');
   output.push('_Player props prefer primary/consensus lines and label alternates. Moneyline confidence is explicitly two-sided no-vig market probability, not an independent team-performance forecast. Stake sizing is a quarter-Kelly estimate from the model probability and the shown price, capped at 2% of bankroll, and it is not a guarantee._');
   if (researchTop.length) {
-    output.push('_Research-only picks are excluded from slips, odds verification and the verified performance ledger. Verify the current price on your sportsbook before acting on one._');
+    output.push('_Research candidates are excluded from slips, odds verification, the verified performance ledger and stake sizing. Verify the current price on your sportsbook before acting on one._');
   }
   if (sgpLegs.length) {
     const guard = guardLegs(sgpLegs);

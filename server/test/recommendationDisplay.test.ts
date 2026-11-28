@@ -134,12 +134,12 @@ test('mixed verified and research results render both sections without leaking r
 
   assert.match(text, /Verified slate screen — 1 qualified candidate/);
   assert.match(text, /\*\*Verified Receiver\*\*/);
-  assert.match(text, /Research-only statistical picks — NOT verified sportsbook lines/);
+  assert.match(text, /Research candidates — NOT verified sportsbook lines/);
   assert.match(text, /Research One/);
   assert.match(text, /Research Two/);
   assert.match(text, /Research Three/);
   assert.match(text, /1 of 5 requested verified picks/);
-  assert.match(text, /research-only candidate/);
+  assert.match(text, /research candidate/);
   assert.doesNotMatch(text, /```sgp/);
   assert.doesNotMatch(text, /\[PREDICTION_LOG\]/);
 });
@@ -153,7 +153,7 @@ test('NFL no-odds fallback renders research picks when no verified legs qualify'
     meta: { priceProviderAvailable: false, priceProviderReason: 'SPORTSGAMEODDS_API_KEY not configured' },
   });
 
-  assert.match(text, /Research-only statistical picks — NOT verified sportsbook lines/);
+  assert.match(text, /Research candidates — NOT verified sportsbook lines/);
   assert.match(text, /No Odds One/);
   assert.match(text, /No Odds Two/);
   assert.match(text, /0 of 5 requested verified picks/);

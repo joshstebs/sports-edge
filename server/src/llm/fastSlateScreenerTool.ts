@@ -10,6 +10,8 @@ import { recordCandidateEvaluations } from '../candidates/candidateHistory.js';
 import { hasCurrentMarketLine } from '../lib/parlayQuality.js';
 import { kellyStake } from '../lib/stakeSizing.js';
 import { loadLearning } from '../lib/predictionStore.js';
+import { recordProviderFailure, recordProviderSuccess } from '../lib/providerTelemetry.js';
+import { recordScreenRun } from '../lib/screenRunTelemetry.js';
 import type { ToolDef, ToolOutcome } from './tools.js';
 
 const ESPN_MAP: Record<Exclude<ModelSport, 'mlb'>, espn.EspnSport> = {
@@ -963,6 +965,9 @@ const handler = async (args: any): Promise<ToolOutcome> => {
   if (sharpTimer) clearTimeout(sharpTimer);
   if (!sharpPrices.available) {
     console.warn(`[slateScreener] live market prices unavailable (${sharpPrices.reason ?? 'unknown'}) — candidates carry model-derived lines only`);
+    recordProviderFailure('Consensus slate prices', 'odds', sharpPrices.reason ?? 'unavailable');
+  } else {
+    recordProviderSuccess('Consensus slate prices', 'odds');
   }
   const sharpByKey = sharpPrices.byKey;
   const alternatesByKey = sharpPrices.alternatesByKey;
@@ -1061,9 +1066,9 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     // has no market-implied probability to compare against.
     const stake = verified && sideOdds != null ? kellyStake(finalModel.probability, sideOdds) : null;
     // Research-only coverage applies to every supported league, not just NBA and
-    // NFL. An MLB or NHL row with no verified price is shown with its real game
-    // logs and an explicitly non-bettable threshold, instead of returning an
-    // empty slate. Game markets never take this path.
+    // NFL. Anything short of a verified positive-edge offer is research, so an
+    // MLB or NHL row with a live but negative-edge price cannot keep its odds
+    // and enter the verified pool as a slip leg or prediction-log entry.
     const researchOnly = supportsResearchFallback(sport) && !verified;
     const displayedSide: 'over' | 'under' = researchOnly ? formSide : finalModel.side;
     const researchForm = displayedSide === formSide ? baseForm : makeResearchForm(displayedSide);
@@ -1179,7 +1184,7 @@ const handler = async (args: any): Promise<ToolOutcome> => {
       usedPriorSeason: Boolean(history?.usedPriorSeason),
       rationale: researchOnly ? researchRationale : undefined,
       note: researchOnly
-        ? 'Research-only: no verified sportsbook line/price with positive modeled edge; the research threshold is not a bettable recommendation.'
+        ? 'Research candidate: no verified sportsbook line/price with positive modeled edge; the research threshold is not a bettable recommendation.'
         : liveLine == null
           ? 'Model screening line only; no verified sportsbook offer was found.'
           : 'Both sides re-scored at the exact current sportsbook line; verify final availability before treating as a recommendation.',
@@ -1229,6 +1234,17 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     candidates,
     providerPolicy: { apiSportsRequired: false, fallbackRule: 'MLB uses MLB Stats API; NBA/NFL/NHL use ESPN recent game logs.' },
   };
+  recordScreenRun({
+    league: sport,
+    date,
+    modelEvaluations: evaluated.length,
+    qualifiedCandidates: deduped.length,
+    verifiedCandidates: payload.slate.verifiedCandidates,
+    researchCandidates: payload.slate.researchCandidates,
+    priceProviderAvailable: Boolean(sharpPrices.available),
+    priceProviderReason: sharpPrices.available ? null : (sharpPrices.reason ?? 'unavailable'),
+    gates,
+  });
   if (!lineupPosted) {
     payload.warning = sport === 'mlb'
       ? 'Batting orders have NOT been posted for this date yet. Candidates below come from current rosters/probable pitchers and are NOT confirmable starters. Re-run closer to game time once lineups post.'

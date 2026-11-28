@@ -35,11 +35,33 @@ test('revalues both sides at the actual book line instead of carrying a stale un
   assert.ok((result.edgeOver ?? 0) > 0);
 });
 
-test('a one-sided sportsbook offer selects the priced side', () => {
+test('a one-sided sportsbook offer with negative edge is rejected, not forced', () => {
+  // 41.7% model probability at -110 (41.7% break-even) is a negative edge.
   const observations = [0, 0, 1, 1, 1, 2, 2, 3].map((value) => ({ value }));
   const result = evaluatePropLine({
     sport: 'nfl', market: 'receptions', line: 1.5, observations,
     source: 'test', oddsOver: -110, oddsUnder: null,
   });
+  assert.ok((result.edgeOver ?? 0) < 0);
+  assert.equal(result.chosen, null);
+});
+
+test('a one-sided sportsbook offer with positive edge selects the priced side', () => {
+  const observations = [2, 3, 2, 3, 4, 2, 3, 4].map((value) => ({ value }));
+  const result = evaluatePropLine({
+    sport: 'nfl', market: 'receptions', line: 1.5, observations,
+    source: 'test', oddsOver: 110, oddsUnder: null,
+  });
+  assert.ok((result.edgeOver ?? 0) > 0);
   assert.equal(result.chosen?.side, 'over');
+});
+
+test('an unpriced side remains selectable for research', () => {
+  const observations = [0, 0, 1, 1, 1, 2, 2, 3].map((value) => ({ value }));
+  const result = evaluatePropLine({
+    sport: 'nfl', market: 'receptions', line: 1.5, observations,
+    source: 'test', oddsOver: null, oddsUnder: null,
+  });
+  assert.ok(result.chosen != null, 'an unpriced research side has no edge to reject');
+  assert.equal(result.chosen?.estimatedEdge, null);
 });
