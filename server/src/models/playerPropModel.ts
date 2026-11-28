@@ -68,6 +68,23 @@ export function minimumSampleFor(sport: ModelSport): number {
 }
 
 /**
+ * Sports whose player props may be shown as an explicitly labelled research
+ * candidate when no verified sportsbook price exists.
+ *
+ * Every supported league qualifies, because the research row is derived from
+ * official game logs (the same evidence the model uses) and is never presented
+ * as a bet. Game markets — moneyline, spread, total — are deliberately excluded
+ * by the callers: a team-market "pick" without a price would be an unbacked
+ * opinion rather than a statistical research row.
+ */
+export const RESEARCH_FALLBACK_SPORTS: ReadonlyArray<ModelSport> = ['mlb', 'nfl', 'nba', 'nhl'];
+
+/** True when an unpriced player-prop row may be displayed as research-only. */
+export function supportsResearchFallback(sport: unknown): boolean {
+  return RESEARCH_FALLBACK_SPORTS.includes(String(sport ?? '').trim().toLowerCase() as ModelSport);
+}
+
+/**
  * Realistic bookable lines per sport+market. Model-derived suggestion lines
  * (halfLine of a player's average) can land on numbers no book offers —
  * e.g. under 3.5 hits for a .320 hitter. Books list "total hits" ladders

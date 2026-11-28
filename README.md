@@ -59,6 +59,27 @@ the season (`insufficientSample`), a provider outage
 player's own projection to be honestly bookable (`lineOutsideProjection`).
 Nothing is padded to reach a requested count.
 
+### Verified picks vs research candidates
+
+Every supported league — MLB, NFL, NBA and NHL — has two distinct outputs.
+
+**Verified picks** need a current sportsbook line *and* price with a timestamp,
+a non-D model grade and positive modeled edge. They carry the price, implied
+probability, edge, provenance and an optional quarter-Kelly stake (capped at 2%
+of bankroll), and they are the only rows that enter the slip, the prediction log
+and the performance ledger.
+
+**Research candidates** are shown when that price does not exist. They use
+official game logs, recent form, projection and sample size, and they are
+labelled `Research Pick — Odds Unavailable`. They never show odds, implied
+probability, EV or a Kelly stake, because none of those can be known without a
+price, and nothing is estimated to fill the gap. They are excluded from slips,
+the prediction log and the verified ledger. MLB rows built before the official
+batting order posts are additionally marked `PRE-LINEUP / PROVISIONAL`.
+
+Moneyline, spread and total markets never produce research candidates: a team
+market without a price is an opinion, not a statistical row.
+
 ## Model fallback chain
 The chat brain rotates through models when one is unavailable (Gemini free-tier quotas are per-model):
 `gemini-3.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` → (if `OPENAI_API_KEY` set) `gpt-4o-mini`.

@@ -3,7 +3,7 @@ import * as espn from '../providers/espn.js';
 import { normalizeName } from '../providers/http.js';
 import { isBlockingInjuryStatus } from '../models/injuryStatus.js';
 import { discoverPlayersForEvent, discoverSlateEvents, discoverUpcomingNflSlate, getConsensusSlatePrices, type DiscoveredPlayer } from '../providers/slateDiscovery.js';
-import { buildPlayerPropModel, espnObservation, snapToRealisticLine, isLineNearProjection, mlbObservation, minimumSampleFor, normalizeMarket, type HistoricalObservation, type ModelSport } from '../models/playerPropModel.js';
+import { buildPlayerPropModel, espnObservation, snapToRealisticLine, isLineNearProjection, mlbObservation, minimumSampleFor, normalizeMarket, supportsResearchFallback, type HistoricalObservation, type ModelSport } from '../models/playerPropModel.js';
 import { evaluatePropLine } from '../models/propLineEvaluation.js';
 import { featureWindow, type PlayerFeatureProfile } from '../candidates/featureProfile.js';
 import { recordCandidateEvaluations } from '../candidates/candidateHistory.js';
@@ -1060,7 +1060,11 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     // Sizing is only meaningful on a verified price: a model-derived threshold
     // has no market-implied probability to compare against.
     const stake = verified && sideOdds != null ? kellyStake(finalModel.probability, sideOdds) : null;
-    const researchOnly = (sport === 'nba' || sport === 'nfl') && !verified;
+    // Research-only coverage applies to every supported league, not just NBA and
+    // NFL. An MLB or NHL row with no verified price is shown with its real game
+    // logs and an explicitly non-bettable threshold, instead of returning an
+    // empty slate. Game markets never take this path.
+    const researchOnly = supportsResearchFallback(sport) && !verified;
     const displayedSide: 'over' | 'under' = researchOnly ? formSide : finalModel.side;
     const researchForm = displayedSide === formSide ? baseForm : makeResearchForm(displayedSide);
     const researchGap = researchForm.projection == null ? null : round1(researchForm.projection - thresholdBase);
