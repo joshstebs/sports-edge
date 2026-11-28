@@ -8,6 +8,7 @@ import { runPredictionEvaluation } from '../lib/evaluator.js';
 import { computePerformance } from '../lib/performance.js';
 import { recordVerifiedClosingOdds } from '../lib/closingOdds.js';
 import { buildDiagnostics, predictionCsvForUser } from '../lib/diagnostics.js';
+import { buildFeedDiagnostics } from '../lib/feedDiagnostics.js';
 import { gradePendingCandidateHistory } from '../candidates/candidateGrader.js';
 import { SPORTS } from '../providers/sportsConfig.js';
 
@@ -129,6 +130,26 @@ predictionsRouter.get('/predictions/diagnostics', async (_req, res) => {
       ok: false,
       code: unavailable ? error.code : 'DIAGNOSTICS_ERROR',
       error: unavailable ? error.message : 'Could not build diagnostics.',
+    });
+  }
+});
+
+/**
+ * User-facing data-feed dashboard. Read-only, session-authenticated: it reports
+ * which games, statistics feeds and odds providers are actually reachable right
+ * now, plus the last screener funnel. It never invents data for missing feeds.
+ */
+predictionsRouter.get('/predictions/diagnostics/feeds', async (req, res) => {
+  try {
+    const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : undefined;
+    res.json({ ok: true, feeds: await buildFeedDiagnostics(date) });
+  } catch (error) {
+    res.status(500).json({
+      ok: false,
+      code: 'FEED_DIAGNOSTICS_ERROR',
+      error: 'Could not build feed diagnostics.',
     });
   }
 });
