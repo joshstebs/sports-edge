@@ -5,10 +5,12 @@
   "description": "Cloudflare Workers that belong to SportsEdge: the account quota service and the migration spike.",
   "scripts": {
     "dev:quota": "wrangler dev --config quota/wrangler.jsonc --local --port 8788",
-    "test": "npm run test:quota",
+    "test": "npm run test:quota && npm run test:migration",
     "test:quota": "node --test test/quota.test.mjs",
     "deploy:quota": "wrangler deploy --config quota/wrangler.jsonc",
-    "typecheck": "tsc -p quota/tsconfig.json --noEmit"
+    "typecheck": "tsc -p quota/tsconfig.json --noEmit",
+    "test:migration": "node --test test/migration.test.mjs",
+    "dev:migration": "wrangler dev --config migration/wrangler.jsonc --local --port 8789 --test-scheduled"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261128.1",
