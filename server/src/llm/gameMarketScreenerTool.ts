@@ -2,6 +2,7 @@ import type { ToolDef, ToolOutcome } from './tools.js';
 import * as sgo from '../providers/sportsGameOdds.js';
 import * as espnOdds from '../providers/espnOdds.js';
 import { discoverSlateEvents, discoverUpcomingNflSlate } from '../providers/slateDiscovery.js';
+import { removeVig } from '../lib/devig.js';
 
 type Sport = 'mlb' | 'nfl' | 'nba' | 'nhl';
 
@@ -29,10 +30,6 @@ function shiftDate(isoDate: string, offsetDays: number): string {
   d.setUTCDate(d.getUTCDate() + offsetDays);
   return d.toISOString().slice(0, 10);
 }
-function implied(american: number | null): number | null {
-  if (american == null || !Number.isFinite(american) || american === 0) return null;
-  return american > 0 ? 100 / (american + 100) : -american / (-american + 100);
-}
 function grade(p: number): 'A' | 'B' | 'C' | 'D' {
   return p >= 0.65 ? 'A' : p >= 0.58 ? 'B' : p >= 0.5 ? 'C' : 'D';
 }
@@ -47,11 +44,12 @@ function sgoMoneylineCandidate(event: Awaited<ReturnType<typeof sgo.getSgoSlateE
   const homeOdds = Number(home?.bookOdds);
   const awayOdds = Number(away?.bookOdds);
   if (!Number.isFinite(homeOdds) || !Number.isFinite(awayOdds) || homeOdds === 0 || awayOdds === 0) return null;
-  const homeRaw = implied(homeOdds);
-  const awayRaw = implied(awayOdds);
-  if (homeRaw == null || awayRaw == null || homeRaw + awayRaw <= 0) return null;
-  const homeNoVig = homeRaw / (homeRaw + awayRaw);
-  const awayNoVig = awayRaw / (homeRaw + awayRaw);
+  const noVig = removeVig(homeOdds, awayOdds, 'proportional');
+  if (!noVig.available || noVig.a == null || noVig.b == null || noVig.rawA == null || noVig.rawB == null) return null;
+  const homeRaw = noVig.rawA;
+  const awayRaw = noVig.rawB;
+  const homeNoVig = noVig.a;
+  const awayNoVig = noVig.b;
   const pickHome = homeNoVig >= awayNoVig;
   const chosen = pickHome ? home : away;
   const team = pickHome ? event.home : event.away;
@@ -115,11 +113,12 @@ async function espnFallback(sport: Sport, date: string, requested: number, searc
     if (!odds?.available || !odds.moneyline) continue;
     const homeOdds = espnOdds.parseAmerican(odds.moneyline.home);
     const awayOdds = espnOdds.parseAmerican(odds.moneyline.away);
-    const homeRaw = implied(homeOdds);
-    const awayRaw = implied(awayOdds);
-    if (homeRaw == null || awayRaw == null || homeRaw + awayRaw <= 0 || homeOdds == null || awayOdds == null) continue;
-    const homeNoVig = homeRaw / (homeRaw + awayRaw);
-    const awayNoVig = awayRaw / (homeRaw + awayRaw);
+    const noVig = removeVig(homeOdds, awayOdds, 'proportional');
+    if (!noVig.available || noVig.a == null || noVig.b == null || noVig.rawA == null || noVig.rawB == null) continue;
+    const homeRaw = noVig.rawA;
+    const awayRaw = noVig.rawB;
+    const homeNoVig = noVig.a;
+    const awayNoVig = noVig.b;
     const pickHome = homeNoVig >= awayNoVig;
     const probability = pickHome ? homeNoVig : awayNoVig;
     const team = pickHome ? event.home.name : event.away.name;

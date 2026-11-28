@@ -8,6 +8,7 @@ import { evaluatePropLine } from '../models/propLineEvaluation.js';
 import { featureWindow, type PlayerFeatureProfile } from '../candidates/featureProfile.js';
 import { recordCandidateEvaluations } from '../candidates/candidateHistory.js';
 import { hasCurrentMarketLine } from '../lib/parlayQuality.js';
+import { kellyStake } from '../lib/stakeSizing.js';
 import { loadLearning } from '../lib/predictionStore.js';
 import type { ToolDef, ToolOutcome } from './tools.js';
 
@@ -273,6 +274,185 @@ function sideHitRate(overRate: number | null | undefined, side: RequestedSide): 
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+// --- selection order + rejection accounting ---------------------------------
+// The funnel below is pure so it can be regression-tested without network IO.
+// Every candidate that leaves the screen must land in exactly one gate, which
+// is what makes a zero-pick answer explainable instead of mysterious.
+
+export interface ScreeningGates {
+  playerMarketsConsidered: number;
+  noGameHistory: number;
+  insufficientSample: number;
+  insufficientCurrentSample: number;
+  lineOutsideProjection: number;
+  modelUnavailable: number;
+  belowConfidence: number;
+  injuryExcluded: number;
+  injuryExcludedAtRanking: number;
+  duplicatePlayer: number;
+  liveLineRejected: number;
+  playersWithoutSupportedMarkets: number;
+}
+
+export interface ScreeningFunnel {
+  considered: number;
+  evaluated: number;
+  qualified: number;
+  survivors: number;
+  rejected: number;
+  rejectedByGate: Record<string, number>;
+  reconciles: boolean;
+  discrepancy: number;
+  dominantGate: { gate: string; count: number } | null;
+}
+
+export interface NoPicksDiagnosis {
+  code: 'NO_CANDIDATES' | 'NO_QUALIFIED' | 'NO_SURVIVORS';
+  message: string;
+  dominantGate: string | null;
+  dominantCount: number;
+  providerNote?: string;
+}
+
+const GATE_LABELS: Record<string, string> = {
+  noGameHistory: 'no usable recent game log',
+  insufficientSample: 'a sample below the per-sport minimum',
+  insufficientCurrentSample: 'fewer than 3 current-season games',
+  lineOutsideProjection: 'a model line too far from the player projection to be bookable',
+  modelUnavailable: 'no valid model probability',
+  injuryExcluded: 'being out/inactive on the current injury report (roster gate)',
+  injuryExcludedAtRanking: 'being out/inactive on the current injury report (ranking gate)',
+  duplicatePlayer: 'a second market for an already-selected player',
+  belowConfidence: 'scoring below the confidence floor',
+  liveLineRejected: 'falling below the confidence floor after re-scoring at the live line',
+  playersWithoutSupportedMarkets: 'no supported market for the player position',
+};
+
+/**
+ * Accounting for one screen. `reconciles` compares considered markets with the
+ * pre-model rejects plus the markets that actually produced a model. A silent
+ * drop (a `continue` with no counter) breaks that equality, so this is the
+ * regression guard against picks disappearing without a stated reason.
+ */
+export function buildScreeningFunnel(
+  gates: ScreeningGates,
+  counts: { evaluated: number; qualified: number; survivors: number },
+): ScreeningFunnel {
+  const preModelEntries: Array<[string, number]> = [
+    ['noGameHistory', gates.noGameHistory],
+    ['insufficientSample', gates.insufficientSample],
+    ['insufficientCurrentSample', gates.insufficientCurrentSample],
+    ['lineOutsideProjection', gates.lineOutsideProjection],
+    ['modelUnavailable', gates.modelUnavailable],
+    ['injuryExcluded', gates.injuryExcluded],
+  ];
+  const postModelEntries: Array<[string, number]> = [
+    ['belowConfidence', gates.belowConfidence],
+    ['injuryExcludedAtRanking', gates.injuryExcludedAtRanking],
+    ['duplicatePlayer', gates.duplicatePlayer],
+    ['liveLineRejected', gates.liveLineRejected],
+  ];
+  const safe = (value: unknown) => Math.max(0, Math.floor(Number(value) || 0));
+  const rejectedByGate: Record<string, number> = {};
+  for (const [key, value] of [...preModelEntries, ...postModelEntries]) {
+    const count = safe(value);
+    if (count > 0) rejectedByGate[key] = count;
+  }
+  const preModelRejected = preModelEntries.reduce((sum, [, value]) => sum + safe(value), 0);
+  const discrepancy = safe(gates.playerMarketsConsidered) - (preModelRejected + safe(counts.evaluated));
+  const ranked = Object.entries(rejectedByGate).sort((a, b) => b[1] - a[1]);
+  return {
+    considered: safe(gates.playerMarketsConsidered),
+    evaluated: safe(counts.evaluated),
+    qualified: safe(counts.qualified),
+    survivors: safe(counts.survivors),
+    rejected: Object.values(rejectedByGate).reduce((sum, value) => sum + value, 0),
+    rejectedByGate,
+    reconciles: discrepancy === 0,
+    discrepancy,
+    dominantGate: ranked.length ? { gate: ranked[0][0], count: ranked[0][1] } : null,
+  };
+}
+
+/**
+ * A human sentence naming the gate that removed the most candidates. Used both
+ * for a zero-pick tool failure and for a successful screen that returned no
+ * displayable candidate, so the caller always has a stated reason.
+ */
+export function diagnoseNoPicks(
+  funnel: ScreeningFunnel | null,
+  context: {
+    stage: NoPicksDiagnosis['code'];
+    sport: string;
+    date?: string;
+    minimumSample?: number;
+    priceProviderAvailable?: boolean;
+    priceProviderReason?: string;
+  },
+): NoPicksDiagnosis {
+  const gate = funnel?.dominantGate ?? null;
+  const label = gate ? GATE_LABELS[gate.gate] ?? gate.gate : null;
+  const considered = funnel?.considered ?? 0;
+  const stageLead = context.stage === 'NO_SURVIVORS'
+    ? `candidates cleared the ${context.sport.toUpperCase()} screen but none survived final selection`
+    : context.stage === 'NO_QUALIFIED'
+      ? `no ${context.sport.toUpperCase()} candidate reached the confidence floor`
+      : `no ${context.sport.toUpperCase()} player-market produced a usable model`;
+  const gateSentence = gate && label
+    ? ` The largest single rejection reason was ${label} (${gate.count} of ${considered} considered player-markets).`
+    : '';
+  const providerNote = context.priceProviderAvailable === false
+    ? ` Live prices were unavailable (${context.priceProviderReason ?? 'no odds provider configured'}), so no verified recommendation could be produced.`
+    : '';
+  return {
+    code: context.stage,
+    message: `${stageLead}${context.date ? ` for ${context.date}` : ''}.${gateSentence}${providerNote}`.trim(),
+    dominantGate: gate?.gate ?? null,
+    dominantCount: gate?.count ?? 0,
+    ...(providerNote ? { providerNote: providerNote.trim() } : {}),
+  };
+}
+
+/**
+ * Priority order for one leg per player: a real sportsbook offer first, then a
+ * confirmed lineup, then model probability. Previously the handler sorted
+ * `qualified` while de-duplicating a copy filtered before that sort, so the
+ * priority order never applied and a priced player could be dropped in favour
+ * of an unpriced one.
+ */
+export function orderCandidatesForSelection<T extends { player: { name: string } }>(
+  rows: T[],
+  options: {
+    isPriced: (row: T) => boolean;
+    inLineup: (row: T) => boolean;
+    probabilityOf: (row: T) => number | null | undefined;
+  },
+): T[] {
+  return [...rows].sort((a, b) =>
+    Number(options.isPriced(b)) - Number(options.isPriced(a))
+    || Number(options.inLineup(b)) - Number(options.inLineup(a))
+    || (Number(options.probabilityOf(b)) || 0) - (Number(options.probabilityOf(a)) || 0));
+}
+
+/** Keep the first (already prioritised) market per player and report the rest. */
+export function dedupeCandidatesByPlayer<T extends { player: { name: string; team?: string | null } }>(
+  rows: T[],
+): { kept: T[]; dropped: T[] } {
+  const seen = new Set<string>();
+  const kept: T[] = [];
+  const dropped: T[] = [];
+  for (const row of rows) {
+    const key = `${row?.player?.name ?? ''}|${row?.player?.team ?? ''}`.toLowerCase();
+    if (seen.has(key)) {
+      dropped.push(row);
+      continue;
+    }
+    seen.add(key);
+    kept.push(row);
+  }
+  return { kept, dropped };
 }
 
 function averageOf(values: Array<number | null | undefined>): number | null {
@@ -624,18 +804,26 @@ const handler = async (args: any): Promise<ToolOutcome> => {
   // Funnel accounting: a shortfall must name the exact gate that removed
   // candidates instead of a generic "evidence floor" message. Counts are
   // player-market pairs so they add up to the considered total.
-  const gates = {
+  const gates: ScreeningGates = {
     playerMarketsConsidered: 0,
     noGameHistory: 0,
     insufficientSample: 0,
     insufficientCurrentSample: 0,
+    lineOutsideProjection: 0,
     modelUnavailable: 0,
     belowConfidence: 0,
-    duplicatePlayer: 0,
     injuryExcluded: 0,
+    injuryExcludedAtRanking: 0,
+    duplicatePlayer: 0,
+    liveLineRejected: 0,
+    playersWithoutSupportedMarkets: 0,
   };
   await mapConcurrent(players, 6, async (player) => {
     const markets = marketsFor(player, sport, marketFilter);
+    if (!markets.length) {
+      gates.playersWithoutSupportedMarkets += 1;
+      return;
+    }
     gates.playerMarketsConsidered += markets.length;
     const injury = injuryIndex.get(normalizeName(player.name)) ?? null;
     if (injury?.excluded) {
@@ -670,7 +858,12 @@ const handler = async (args: any): Promise<ToolOutcome> => {
       // projection invents an easy side (2.1 RPG -> "under 3.5"). Skip it; the
       // no-odds path must stay honest about what the ladder can support.
       const projection = rows.reduce((sum, row) => sum + row.value, 0) / rows.length;
-      if (!isLineNearProjection(projection, line)) continue;
+      if (!isLineNearProjection(projection, line)) {
+        // Previously silent: the candidate vanished with no counter, which made
+        // the funnel totals impossible to reconcile.
+        gates.lineOutsideProjection += 1;
+        continue;
+      }
       const calibration = calibrationFor(learning, sport, normalizeMarket(market));
       // Binary "did it happen" markets are only bookable as OVER ("anytime TD",
       // "anytime goal"). Evaluating UNDER 0.5 turns every non-scorer into an
@@ -707,7 +900,17 @@ const handler = async (args: any): Promise<ToolOutcome> => {
   if (!evaluated.length) {
     const reason = `no supported ${sport.toUpperCase()} ${filterLabel || 'markets'} had enough recent-game history`;
     console.warn(`[slateScreener] ${reason} (0 of ${players.length} players produced >=${minimumSample} observations)`);
-    return unavailable(reason);
+    // Keep the accounting: a failed screen is exactly when the reason matters.
+    const funnel = buildScreeningFunnel(gates, { evaluated: 0, qualified: 0, survivors: 0 });
+    const diagnosis = diagnoseNoPicks(funnel, { stage: 'NO_CANDIDATES', sport, date, minimumSample });
+    const payload = {
+      available: false, reason, sport, date,
+      slate: {
+        events: events.length, screenedEvents: scopedEvents.length, discoveredPlayers: players.length,
+        minimumSample, gates, funnel, diagnosis,
+      },
+    };
+    return { available: false, reason, summary: `unavailable: ${reason}`, data: payload, payload };
   }
   console.log(`[slateScreener] evaluated ${evaluated.length} player-markets; ${evaluated.filter(({ model }) => model.grade !== 'D' && (model.probability ?? 0) >= minConfidence).length} above ${Math.round(minConfidence * 100)}% before dedupe`);
   await recordCandidateEvaluations(evaluated.map(({ player, market, line, model, profile, source }) => ({
@@ -739,6 +942,7 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     }
   } catch { /* the final gate still fails closed; screening proceeds */ }
   const healthyQualified = qualified.filter(({ player }) => !injuryByName.has(normalizeName(player.name)));
+  gates.injuryExcludedAtRanking = qualified.length - healthyQualified.length;
 
   const inLineup = (player: DiscoveredPlayer) => player.lineupSlot != null || player.probablePitcher;
 
@@ -770,21 +974,18 @@ const handler = async (args: any): Promise<ToolOutcome> => {
   // A player's highest model score may be on an unposted market. Choose the
   // best offered market first, then keep one leg per player. Unpriced rows
   // remain useful research but must never displace a verified offer.
-  qualified.sort((a, b) =>
-    Number(Boolean(sharpline(b.player.name, b.market))) - Number(Boolean(sharpline(a.player.name, a.market)))
-    || Number(inLineup(b.player)) - Number(inLineup(a.player))
-    || (b.model.probability ?? 0) - (a.model.probability ?? 0)
-  );
-  const seenPlayer = new Set<string>();
-  const deduped = healthyQualified.filter(({ player }) => {
-    const key = `${player.name}|${player.team}`.toLowerCase();
-    if (seenPlayer.has(key)) return false;
-    seenPlayer.add(key);
-    return true;
+  // The priority sort must run BEFORE de-duplication: the previous order sorted
+  // `qualified` and then de-duplicated a copy filtered earlier, so the priority
+  // never applied and a priced player could lose their slot to an unpriced one.
+  const ordered = orderCandidatesForSelection(healthyQualified, {
+    isPriced: ({ player, market }: any) => Boolean(sharpline(player.name, market)),
+    inLineup: ({ player }: any) => inLineup(player),
+    probabilityOf: ({ model }: any) => model?.probability,
   });
-  gates.duplicatePlayer = qualified.length - deduped.length;
+  const deduped = dedupeCandidatesByPlayer(ordered);
+  gates.duplicatePlayer = deduped.dropped.length;
 
-  const candidates = deduped.slice(0, Math.max(12, requested * 2)).flatMap(({ player, market, line, model, profile, observations, gameRows, calibration, injury, history }) => {
+  const candidates = deduped.kept.slice(0, Math.max(12, requested * 2)).flatMap(({ player, market, line, model, profile, observations, gameRows, calibration, injury, history }) => {
     const live = sharpline(player.name, market);
     const liveLine = live != null && Number.isFinite(Number(live.line)) ? Number(live.line) : null;
     const liveEvaluation = liveLine == null ? null : evaluatePropLine({
@@ -797,7 +998,12 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     // confidence floor at the book's actual number; showing it anyway would
     // recommend a leg the screen itself rejects.
     if (!finalModel?.available || finalModel.probability == null || !finalModel.grade
-      || finalModel.grade === 'D' || finalModel.probability < minConfidence) return [];
+      || finalModel.grade === 'D' || finalModel.probability < minConfidence) {
+      // Another previously silent drop: re-scoring at the live line can lower a
+      // candidate below the floor, and that is a real rejection reason.
+      gates.liveLineRejected += 1;
+      return [];
+    }
     const finalLine = liveLine ?? line;
     const recentValues = observations.map((row: HistoricalObservation) => row.value);
     const hitRateAtLine = (windowSize: number): number | null | undefined => {
@@ -851,6 +1057,9 @@ const handler = async (args: any): Promise<ToolOutcome> => {
         entity_type: 'player', sport, market, side: finalModel.side, line: liveLine,
         odds: sideOdds, line_source: live?.source, line_checked_at: live?.checkedAt,
       });
+    // Sizing is only meaningful on a verified price: a model-derived threshold
+    // has no market-implied probability to compare against.
+    const stake = verified && sideOdds != null ? kellyStake(finalModel.probability, sideOdds) : null;
     const researchOnly = (sport === 'nba' || sport === 'nfl') && !verified;
     const displayedSide: 'over' | 'under' = researchOnly ? formSide : finalModel.side;
     const researchForm = displayedSide === formSide ? baseForm : makeResearchForm(displayedSide);
@@ -919,6 +1128,14 @@ const handler = async (args: any): Promise<ToolOutcome> => {
       edgeOver: researchOnly ? null : (liveEvaluation?.edgeOver == null ? null : Math.round(liveEvaluation.edgeOver * 1000) / 10),
       edgeUnder: researchOnly ? null : (liveEvaluation?.edgeUnder == null ? null : Math.round(liveEvaluation.edgeUnder * 1000) / 10),
       edgeLine: researchOnly ? null : liveLine,
+      ...(stake?.available
+        ? {
+            kellyStakePct: stake.stakePct,
+            kellyFullPct: stake.fullKelly == null ? null : Math.round(stake.fullKelly * 1000) / 10,
+            kellyCapped: stake.capped,
+            kellyRule: 'quarter-Kelly from model probability and the shown price, capped at 2% of bankroll',
+          }
+        : {}),
       availability: profile.availability,
       availabilityNote: injury
         ? `${injury.designation === 'out/inactive' ? 'Out/inactive' : injury.designation} on the current ESPN injury report — verify before acting`
@@ -974,6 +1191,19 @@ const handler = async (args: any): Promise<ToolOutcome> => {
       || (b.confidencePct ?? 0) - (a.confidencePct ?? 0);
   });
 
+  const funnel = buildScreeningFunnel(gates, {
+    evaluated: evaluated.length,
+    qualified: healthyQualified.length,
+    survivors: candidates.length,
+  });
+  const diagnosis = candidates.length
+    ? null
+    : diagnoseNoPicks(funnel, {
+        stage: healthyQualified.length ? 'NO_SURVIVORS' : 'NO_QUALIFIED',
+        sport, date, minimumSample,
+        priceProviderAvailable: sharpPrices.available,
+        priceProviderReason: sharpPrices.reason,
+      });
   const payload: any = {
     available: true,
     sport,
@@ -981,14 +1211,17 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     requestFilters: { market: marketFilter, side: sideFilter },
     slate: {
       events: events.length, screenedEvents: scopedEvents.length, discoveredPlayers: players.length,
-      modelEvaluations: evaluated.length, qualifiedCandidates: deduped.length, lineupPosted,
+      modelEvaluations: evaluated.length, qualifiedCandidates: deduped.kept.length, lineupPosted,
       minimumSample, insufficientSamples: gates.insufficientSample,
       priceProviderAvailable: sharpPrices.available,
       priceProviderReason: sharpPrices.available ? undefined : (sharpPrices.reason ?? 'unavailable'),
       gates,
+      funnel,
+      ...(diagnosis ? { diagnosis } : {}),
       verifiedCandidates: candidates.filter((candidate) => candidate.recommendationType === 'verified').length,
       researchCandidates: candidates.filter((candidate) => candidate.researchOnly === true).length,
     },
+    ...(diagnosis ? { diagnosis } : {}),
     candidates,
     providerPolicy: { apiSportsRequired: false, fallbackRule: 'MLB uses MLB Stats API; NBA/NFL/NHL use ESPN recent game logs.' },
   };
@@ -998,7 +1231,7 @@ const handler = async (args: any): Promise<ToolOutcome> => {
       : 'Starting lineups have NOT been posted for this date yet. Candidates below come from current rosters and are NOT confirmable starters. Re-run closer to game time once lineups post.';
   }
   return ok(
-    `${sport.toUpperCase()} fast screener${filterLabel ? ` (${filterLabel})` : ''} evaluated ${evaluated.length} markets across ${players.length} players; ${deduped.length} cleared ${Math.round(minConfidence * 100)}%${lineupPosted ? '' : ' (lineups not posted)'}`,
+    `${sport.toUpperCase()} fast screener${filterLabel ? ` (${filterLabel})` : ''} evaluated ${evaluated.length} markets across ${players.length} players; ${deduped.kept.length} cleared ${Math.round(minConfidence * 100)}%${lineupPosted ? '' : ' (lineups not posted)'}`,
     payload,
   );
 };

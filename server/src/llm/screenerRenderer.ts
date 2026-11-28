@@ -153,11 +153,22 @@ export interface ScreenerMeta {
     noGameHistory?: number;
     insufficientSample?: number;
     insufficientCurrentSample?: number;
+    lineOutsideProjection?: number;
     modelUnavailable?: number;
     belowConfidence?: number;
     duplicatePlayer?: number;
     injuryExcluded?: number;
+    injuryExcludedAtRanking?: number;
+    liveLineRejected?: number;
+    playersWithoutSupportedMarkets?: number;
   };
+  funnel?: {
+    considered?: number;
+    survivors?: number;
+    reconciles?: boolean;
+    dominantGate?: string | null;
+  } | null;
+  diagnosis?: { code?: string; message?: string } | null;
 }
 
 /**
@@ -231,6 +242,10 @@ export function renderScreenerSummaryBlocks(
     if (candidate?.marketBook) marketNote += ' · ' + candidate.marketBook;
     if (candidate?.bookCount) marketNote += ' · ' + candidate.bookCount + ' book' + (candidate.bookCount === 1 ? '' : 's');
     if (!gameMarket && odds != null) marketNote += ' · ' + (odds > 0 ? '+' : '') + odds;
+    if (candidate?.kellyStakePct != null && Number(candidate.kellyStakePct) > 0) {
+      const stakePct = Math.round(Number(candidate.kellyStakePct) * 1000) / 10;
+      marketNote += ' · quarter-Kelly ' + stakePct + '% bankroll' + (candidate?.kellyCapped ? ' (capped)' : '');
+    }
     marketNote += '_';
     output.push(marketNote);
 
@@ -317,18 +332,23 @@ export function renderScreenerSummaryBlocks(
     if (Number(g.noGameHistory ?? 0) > 0) gateParts.push(`${g.noGameHistory} player-market${g.noGameHistory === 1 ? '' : 's'} had no usable recent game log`);
     if (excluded > 0) gateParts.push(`${excluded} player-market${excluded === 1 ? '' : 's'} were excluded for a sample below the ${minimum ?? 'required'}-game minimum`);
     if (Number(g.insufficientCurrentSample ?? 0) > 0) gateParts.push(`${g.insufficientCurrentSample} lacked at least 3 current-season games (prior-season data is context only)`);
+    if (Number(g.lineOutsideProjection ?? 0) > 0) gateParts.push(`${g.lineOutsideProjection} had a model line too far from the player's own projection to be a bookable threshold`);
     if (Number(g.modelUnavailable ?? 0) > 0) gateParts.push(`${g.modelUnavailable} lacked a valid model probability`);
     if (Number(g.injuryExcluded ?? 0) > 0) gateParts.push(`${g.injuryExcluded} were excluded because the player is out/inactive on the current injury report`);
+    if (Number(g.injuryExcludedAtRanking ?? 0) > 0) gateParts.push(`${g.injuryExcludedAtRanking} were dropped at ranking because the player is out/inactive on the current injury report`);
     if (Number(g.belowConfidence ?? 0) > 0) gateParts.push(`${g.belowConfidence} scored below the confidence floor`);
+    if (Number(g.liveLineRejected ?? 0) > 0) gateParts.push(`${g.liveLineRejected} fell below the confidence floor after re-scoring at the live sportsbook line`);
     if (Number(g.duplicatePlayer ?? 0) > 0) gateParts.push(`${g.duplicatePlayer} were dropped as a second market for an already-selected player`);
+    if (Number(g.playersWithoutSupportedMarkets ?? 0) > 0) gateParts.push(`${g.playersWithoutSupportedMarkets} had no supported market for their position`);
     const providerNote = meta?.priceProviderAvailable === false
       ? ` No live odds provider returned prices (${meta?.priceProviderReason ?? 'unavailable'}), so only research-only picks were possible.`
       : '';
     const gateNote = gateParts.length ? ` Gate detail: ${gateParts.join('; ')}.` : '';
-    output.push('⚠️ **Shortfall:** only ' + shown + ' of ' + safeRequested + ' requested picks cleared the evidence floor.' + gateNote + providerNote + ' No picks were padded to reach the target.');
+    const diagnosisNote = meta?.diagnosis?.message ? ` ${meta.diagnosis.message}` : '';
+    output.push('⚠️ **Shortfall:** only ' + shown + ' of ' + safeRequested + ' requested picks cleared the evidence floor.' + gateNote + providerNote + diagnosisNote + ' No picks were padded to reach the target.');
   }
   output.push('');
-  output.push('_Player props prefer primary/consensus lines and label alternates. Moneyline confidence is explicitly two-sided no-vig market probability, not an independent team-performance forecast._');
+  output.push('_Player props prefer primary/consensus lines and label alternates. Moneyline confidence is explicitly two-sided no-vig market probability, not an independent team-performance forecast. Stake sizing is a quarter-Kelly estimate from the model probability and the shown price, capped at 2% of bankroll, and it is not a guarantee._');
   if (researchTop.length) {
     output.push('_Research-only picks are excluded from slips, odds verification and the verified performance ledger._');
   }

@@ -40,6 +40,25 @@ The deterministic `player_prop_model` supports MLB, NFL, NBA, and NHL player mar
 - **Self-learning predictions**: every trusted server-generated pick appends a structured `[PREDICTION_LOG]` block. The daily Vercel Cron (`GET /api/evaluate`, protected by `CRON_SECRET`) grades a bounded batch against final official MLB box scores and official ESPN NFL/NBA/NHL game logs, retries provider/not-final failures, excludes unsupported or ambiguous legs, and rebuilds calibration from the full settled history. Only samples of at least 20 verified picks can produce confidence-adjustment rules.
 - **Persistence**: local development uses atomic files under `server/data`. Vercel requires `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`; stateful writes fail closed with HTTP 503 when durable storage is absent, rather than falsely succeeding in ephemeral `/tmp`.
 
+## Why a request can return no picks
+
+A zero-pick answer is a decision, not a failure, and it is now always explained.
+`slate_candidate_screener` counts every player-market it considers and attributes
+it to exactly one gate: `noGameHistory`, `insufficientSample`,
+`insufficientCurrentSample`, `lineOutsideProjection`, `modelUnavailable`,
+`injuryExcluded`, `injuryExcludedAtRanking`, `belowConfidence`, `duplicatePlayer`
+or `liveLineRejected`. The `slate.funnel` object reports those counts, whether
+they reconcile with the considered total, and the dominant gate. When nothing
+survives, `slate.diagnosis` names that gate in one sentence and states whether a
+price provider was unavailable, and the chat shortfall repeats the same reasons.
+
+That means a short answer like "no picks" should now always arrive with the gate
+that removed the candidates — for example a slate that is genuinely too early in
+the season (`insufficientSample`), a provider outage
+(`priceProviderAvailable: false`), or model lines that sit too far from a
+player's own projection to be honestly bookable (`lineOutsideProjection`).
+Nothing is padded to reach a requested count.
+
 ## Model fallback chain
 The chat brain rotates through models when one is unavailable (Gemini free-tier quotas are per-model):
 `gemini-3.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` → (if `OPENAI_API_KEY` set) `gpt-4o-mini`.
