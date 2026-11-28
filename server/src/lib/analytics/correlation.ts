@@ -16,12 +16,13 @@
  * correlation model, so positive dependence is not free value — it is a sign that
  * the displayed independent product is the wrong number.
  *
- * Note on an existing SportsEdge implementation (lib/sgpCorrelation.ts): it uses
- * the Bernoulli covariance identity P(A and B) = pA*pB + rho*sdA*sdB, which is
- * algebraically valid, but feeds it hand-set "strengths" up to 0.85 and labels
- * strongly correlated parlays "favorable" — i.e. it recommends exactly the bets
- * where the independent product is least trustworthy, and it never states the
- * assumed rho. That module is left untouched here; this one supersedes it.
+ * History: SportsEdge's previous implementation (lib/sgpCorrelation.ts) used the
+ * Bernoulli covariance identity P(A and B) = pA*pB + rho*sdA*sdB — algebraically
+ * valid — but fed it hand-set "strengths" up to 0.85 and labelled strongly
+ * correlated parlays "favorable", recommending exactly the slips where the
+ * independent product is least trustworthy, with an invented CLV bonus and no
+ * stated rho. That module now delegates here through lib/sgpLegGuard.ts, which
+ * the renderer, the parlay finalizer and the LLM validator all share.
  */
 
 import { clamp, clampProbability, mean, normalCdf, normalQuantile, standardDeviation } from './numeric.js';

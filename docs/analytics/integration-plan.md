@@ -30,15 +30,17 @@ advantage disappears at the counter, and the module's own `clvAdjustment`
   always reported;
 - **no "favorable" verdict** — `requiresCorrelationPricing: true` instead.
 
-Recommended: keep `sgpCorrelation.ts` for its market-alias table and rule
-metadata, but route the joint probability and the recommendation through
-`parlayCorrelationReport`. Blocking level must prevent the slip from rendering.
+**Status: implemented.** `lib/sgpLegGuard.ts` is now the single guard shared by the
+renderer, `finalizeStructuredParlay` and the LLM SGP validator. Duplicate legs and
+opposite sides of one market block the slip with an explanation; correlated legs
+render as `Correlated`, with the bounds stated and an explicit note that the book
+prices the correlation. Tests: `server/test/sgpCorrelationGuard.test.ts`.
 
 ## 1. SportsEdge (highest value, lowest risk)
 
 | Pri | Change | Module | Wiring point | Effort | Risk | Verification |
 | --- | --- | --- | --- | --- | --- | --- |
-| P0 | Replace parlay joint maths and "favorable" verdict | `correlation.ts` | `lib/sgpCorrelation.ts`, SGP render path | 0.5 d | Low | Unit tests + a slip with duplicate/opposing legs must refuse to render |
+| ~~P0~~ **done** | Replace parlay joint maths and "favorable" verdict | `correlation.ts` | `lib/sgpLegGuard.ts` → renderer, finalizer, validator | 0.5 d | Low | 11 tests: duplicate/opposing slips refuse to render; correlated legs never labelled favourable |
 | P0 | Show an interval beside every displayed hit rate | `intervals.ts` | `llm/screenerRenderer.ts` research + verified rows (`hit 9/14 (64%)`) | 0.5 d | Low | 9/14 renders as "64%, 95% CI 35–87%" |
 | P0 | Calibration report in the accuracy dashboard | `calibration.ts`, `tracking.ts` | `lib/performance.ts` bands | 1 d | Low | Brier, slope ± SE, verdict per sport/market |
 | P1 | CLV summary with the 300-bet gate | `market.ts` | `lib/clvTracker.ts` | 0.5 d | Low | Small samples say "insufficient", not a percentage |

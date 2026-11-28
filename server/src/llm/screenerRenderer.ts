@@ -1,4 +1,5 @@
 import { supportsResearchFallback } from '../models/playerPropModel.js';
+import { guardLegs } from '../lib/sgpLegGuard.js';
 
 export function marketLabel(value: unknown): string {
   const key = String(value ?? '').trim();
@@ -363,7 +364,22 @@ export function renderScreenerSummaryBlocks(
     output.push('_Research-only picks are excluded from slips, odds verification and the verified performance ledger. Verify the current price on your sportsbook before acting on one._');
   }
   if (sgpLegs.length) {
-    output.push(''); output.push('```sgp'); output.push(JSON.stringify({ legs: sgpLegs })); output.push('```');
+    const guard = guardLegs(sgpLegs);
+    if (guard.blocked) {
+      // A duplicate or contradictory leg set is an authoring error, not a slip.
+      // Say so plainly rather than emitting a fence the client would render.
+      output.push('');
+      output.push('⚠️ **No slip is offered for this slate.** ' + guard.explanation);
+    } else {
+      for (const index of guard.correlated) {
+        if (sgpLegs[index]) sgpLegs[index].correlation = 'Correlated';
+      }
+      output.push('');
+      if (guard.report.level !== 'none') {
+        output.push('_Same-game legs share a driver. Sportsbooks price that correlation into same-game odds, so the combined probability is not the independent product and no extra value is implied._');
+      }
+      output.push('```sgp'); output.push(JSON.stringify({ legs: sgpLegs })); output.push('```');
+    }
   }
   for (const log of logs) {
     output.push(''); output.push('[PREDICTION_LOG]'); output.push(JSON.stringify(log));
