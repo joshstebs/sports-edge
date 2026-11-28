@@ -40,6 +40,62 @@ The deterministic `player_prop_model` supports MLB, NFL, NBA, and NHL player mar
 - **Self-learning predictions**: every trusted server-generated pick appends a structured `[PREDICTION_LOG]` block. The daily Vercel Cron (`GET /api/evaluate`, protected by `CRON_SECRET`) grades a bounded batch against final official MLB box scores and official ESPN NFL/NBA/NHL game logs, retries provider/not-final failures, excludes unsupported or ambiguous legs, and rebuilds calibration from the full settled history. Only samples of at least 20 verified picks can produce confidence-adjustment rules.
 - **Persistence**: local development uses atomic files under `server/data`. Vercel requires `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`; stateful writes fail closed with HTTP 503 when durable storage is absent, rather than falsely succeeding in ephemeral `/tmp`.
 
+## Why a request can return no picks
+
+A zero-pick answer is a decision, not a failure, and it is now always explained.
+`slate_candidate_screener` counts every player-market it considers and attributes
+it to exactly one gate: `noGameHistory`, `insufficientSample`,
+`insufficientCurrentSample`, `lineOutsideProjection`, `modelUnavailable`,
+`injuryExcluded`, `injuryExcludedAtRanking`, `belowConfidence`, `duplicatePlayer`
+or `liveLineRejected`. The `slate.funnel` object reports those counts, whether
+they reconcile with the considered total, and the dominant gate. When nothing
+survives, `slate.diagnosis` names that gate in one sentence and states whether a
+price provider was unavailable, and the chat shortfall repeats the same reasons.
+
+That means a short answer like "no picks" should now always arrive with the gate
+that removed the candidates — for example a slate that is genuinely too early in
+the season (`insufficientSample`), a provider outage
+(`priceProviderAvailable: false`), or model lines that sit too far from a
+player's own projection to be honestly bookable (`lineOutsideProjection`).
+Nothing is padded to reach a requested count.
+
+### Verified picks vs research candidates
+
+Every supported league — MLB, NFL, NBA and NHL — has two distinct outputs.
+
+**Verified picks** need a current sportsbook line *and* price with a timestamp,
+a non-D model grade and positive modeled edge. They carry the price, implied
+probability, edge, provenance and an optional quarter-Kelly stake (capped at 2%
+of bankroll), and they are the only rows that enter the slip, the prediction log
+and the performance ledger.
+
+**Research candidates** are shown when that price does not exist. They use
+official game logs, recent form, projection and sample size, and they are
+labelled `Research Pick — Odds Unavailable`. They never show odds, implied
+probability, EV or a Kelly stake, because none of those can be known without a
+price, and nothing is estimated to fill the gap. They are excluded from slips,
+the prediction log and the verified ledger. MLB rows built before the official
+batting order posts are additionally marked `PRE-LINEUP / PROVISIONAL`.
+
+Moneyline, spread and total markets never produce research candidates: a team
+market without a price is an opinion, not a statistical row.
+
+### Analytics toolkit
+
+`server/src/lib/analytics/` holds the shared statistical modules: calibration
+(Platt, isotonic, Brier, calibration slope), confidence intervals, sample-size
+shrinkage, robust outlier handling, opponent adjustment, parlay-correlation
+bounds, de-vig/consensus/CLV, prediction-ledger reporting and a walk-forward
+backtester with leakage, survivorship, cherry-pick and fabricated-odds guards.
+They are dependency-free and import nothing from SportsEdge, so other apps can
+copy the folder.
+
+Read next: [integration](docs/analytics/README.md),
+[model comparison](docs/analytics/model-comparison.md),
+[licensing review](docs/analytics/licensing-review.md),
+[backtesting protocol](docs/analytics/backtesting-protocol.md),
+[per-app plan](docs/analytics/integration-plan.md).
+
 ## Model fallback chain
 The chat brain rotates through models when one is unavailable (Gemini free-tier quotas are per-model):
 `gemini-3.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` → (if `OPENAI_API_KEY` set) `gpt-4o-mini`.

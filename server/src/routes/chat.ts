@@ -12,7 +12,7 @@ import {
   verifyRecommendationAvailability,
   type RecommendationAvailability,
 } from '../providers/playerAvailability.js';
-import { normalizeMarket } from '../models/playerPropModel.js';
+import { normalizeMarket, supportsResearchFallback } from '../models/playerPropModel.js';
 import { normalizeName } from '../providers/http.js';
 import { parseParlayQualityPolicy, finalizeStructuredParlay } from '../lib/parlayQuality.js';
 import { SPORTS } from '../providers/sportsConfig.js';
@@ -315,9 +315,8 @@ export function recommendationLegDisplayKey(leg: any): string {
 }
 
 function isDisplayResearchCandidate(candidate: any): boolean {
-  const sport = String(candidate?.sport ?? '').toLowerCase();
-  if (sport !== 'nba' && sport !== 'nfl') return false;
   if (isDisplayGameMarket(candidate)) return false;
+  if (!supportsResearchFallback(candidate?.sport)) return false;
   return candidate?.recommendationType === 'research' || candidate?.researchOnly === true;
 }
 

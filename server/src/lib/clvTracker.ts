@@ -3,6 +3,7 @@
 
 import { getAllPredictions, updatePrediction, Prediction, PredictionLeg } from './predictionStore.js';
 import { fetchTheOddsAPI, OddsProviderConfig } from '../providers/oddsAggregator.js';
+import { clopperPearsonInterval } from './analytics/intervals.js';
 
 export interface ClvRecord {
   predictionId: string;
@@ -35,6 +36,15 @@ export interface CalibrationBucket {
   roi: number;
   clvBeatRate: number;         // % of bets that beat closing line
   avgClvPercent: number;
+  /** 95% Clopper-Pearson interval for winRate. Wide at small n, by design. */
+  winRateCiLow: number;
+  winRateCiHigh: number;
+  /**
+   * True only when avgModelProb sits outside the win-rate interval, i.e. the
+   * miscalibration is larger than the sampling noise can explain. A bucket that
+   * is off by 5pp on 12 legs is not evidence of anything.
+   */
+  calibrationDistinguishable: boolean;
 }
 
 export interface SportMarketCalibration {
@@ -48,6 +58,9 @@ export interface SportMarketCalibration {
     overallRoi: number;
     overallClvBeatRate: number;
     avgCalibrationError: number;
+    overallWinRateCiLow: number;
+    overallWinRateCiHigh: number;
+    overallAvgClvPercent: number;
   };
 }
 
@@ -312,6 +325,10 @@ export async function computeCalibration(config: ClvConfig = DEFAULT_CLV_CONFIG)
       const clvBeats = records.filter((r: { beatClosing: boolean }) => r.beatClosing).length;
       const clvBeatRate = clvBeats / records.length * 100;
       const avgClvPercent = records.reduce((sum: number, r: { clvPercent: number }) => sum + r.clvPercent, 0) / records.length;
+      // Exact binomial interval: at bucket sizes this small the point estimate
+      // alone would overstate precision. Pushes were already excluded upstream.
+      const winRateCi = clopperPearsonInterval(wins, records.length, 0.95);
+      const calibrationDistinguishable = avgModelProb < winRateCi.low || avgModelProb > winRateCi.high;
       
       const [minStr, maxStr] = bucketName.split('-');
       bucketsList.push({
@@ -326,6 +343,9 @@ export async function computeCalibration(config: ClvConfig = DEFAULT_CLV_CONFIG)
         roi,
         clvBeatRate,
         avgClvPercent,
+        winRateCiLow: winRateCi.low,
+        winRateCiHigh: winRateCi.high,
+        calibrationDistinguishable,
       });
     }
     
@@ -348,6 +368,10 @@ export async function computeCalibration(config: ClvConfig = DEFAULT_CLV_CONFIG)
     const overallClvBeats = data.records.filter((r: { beatClosing: boolean }) => r.beatClosing).length;
     const overallClvBeatRate = overallClvBeats / data.records.length * 100;
     const avgCalError = bucketsList.reduce((sum, b) => sum + Math.abs(b.calibrationError), 0) / bucketsList.length;
+    const overallWinRateCi = clopperPearsonInterval(totalWins, data.records.length, 0.95);
+    const overallAvgClvPercent = data.records.length
+      ? data.records.reduce((sum: number, r: { clvPercent: number }) => sum + r.clvPercent, 0) / data.records.length
+      : 0;
     
     results.push({
       sport: data.sport,
@@ -360,6 +384,9 @@ export async function computeCalibration(config: ClvConfig = DEFAULT_CLV_CONFIG)
         overallRoi,
         overallClvBeatRate,
         avgCalibrationError: avgCalError,
+        overallWinRateCiLow: overallWinRateCi.low,
+        overallWinRateCiHigh: overallWinRateCi.high,
+        overallAvgClvPercent,
       },
     });
   }

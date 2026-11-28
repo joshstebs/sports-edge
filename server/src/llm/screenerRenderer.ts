@@ -1,3 +1,6 @@
+import { supportsResearchFallback } from '../models/playerPropModel.js';
+import { guardLegs } from '../lib/sgpLegGuard.js';
+
 export function marketLabel(value: unknown): string {
   const key = String(value ?? '').trim();
   const labels: Record<string, string> = {
@@ -43,15 +46,16 @@ function lineLabel(candidate: any): string {
 }
 
 /**
- * NBA and NFL player props may be displayed as research-only statistical picks.
- * Only an explicit research marker qualifies: an unpriced or stale offer in a
- * direct fixture stays in the verified pool so downstream line verification can
- * block it rather than silently re-labeling it as research.
+ * A player prop may be displayed as a research-only statistical pick in every
+ * supported league (MLB, NFL, NBA, NHL) when no verified price exists. Only an
+ * explicit research marker qualifies: an unpriced or stale offer in a direct
+ * fixture stays in the verified pool so downstream line verification can block
+ * it rather than silently re-labeling it as research. Game markets are always
+ * excluded — a moneyline without a price is an opinion, not a research row.
  */
 function isResearchCandidate(candidate: any): boolean {
-  const sport = String(candidate?.sport ?? '').toLowerCase();
-  if (sport !== 'nba' && sport !== 'nfl') return false;
   if (isGameMarket(candidate)) return false;
+  if (!supportsResearchFallback(candidate?.sport)) return false;
   return candidate?.recommendationType === 'research' || candidate?.researchOnly === true;
 }
 
@@ -78,6 +82,13 @@ function renderResearchCandidate(candidate: any, index: number): string[] {
   const lines: string[] = [
     `${index + 1}. **${candidate?.player ?? 'Player'}** (${matchup}${gameDate ? ` · ${gameDate}` : ''}) — ${direction} ${statNumber(threshold)} ${market} — **Research Pick — Odds Unavailable**`,
   ];
+  // MLB research rows can be built before the official batting order posts.
+  // Say so rather than letting a pre-lineup row read like a confirmed starter.
+  const preLineup = String(candidate?.sport ?? '').toLowerCase() === 'mlb'
+    && (candidate?.inLineupToday === false || String(candidate?.availability?.status ?? '').toLowerCase() === 'provisional');
+  if (preLineup) {
+    lines.push('   _PRE-LINEUP / PROVISIONAL — the official batting order was not posted when this row was built. Not a bet, and not saved to the learning ledger._');
+  }
 
   const form = [
     `L5 ${statNumber(candidate?.l5Average)}`,
@@ -153,11 +164,22 @@ export interface ScreenerMeta {
     noGameHistory?: number;
     insufficientSample?: number;
     insufficientCurrentSample?: number;
+    lineOutsideProjection?: number;
     modelUnavailable?: number;
     belowConfidence?: number;
     duplicatePlayer?: number;
     injuryExcluded?: number;
+    injuryExcludedAtRanking?: number;
+    liveLineRejected?: number;
+    playersWithoutSupportedMarkets?: number;
   };
+  funnel?: {
+    considered?: number;
+    survivors?: number;
+    reconciles?: boolean;
+    dominantGate?: string | null;
+  } | null;
+  diagnosis?: { code?: string; message?: string } | null;
 }
 
 /**
@@ -188,7 +210,7 @@ export function renderScreenerSummaryBlocks(
 
   const output: string[] = [];
   const timestamp = new Date().toISOString();
-  const anyProvisional = verifiedTop.some((candidate) => String(candidate?.sport ?? '').toLowerCase() === 'mlb' && candidate?.inLineupToday === false);
+  const anyProvisional = [...verifiedTop, ...researchTop].some((candidate) => String(candidate?.sport ?? '').toLowerCase() === 'mlb' && candidate?.inLineupToday === false);
 
   if (verifiedTop.length) {
     output.push('**Verified slate screen — ' + verifiedTop.length + ' qualified candidate' + (verifiedTop.length === 1 ? '' : 's') + ' (model grades, live stats).**');
@@ -231,6 +253,10 @@ export function renderScreenerSummaryBlocks(
     if (candidate?.marketBook) marketNote += ' · ' + candidate.marketBook;
     if (candidate?.bookCount) marketNote += ' · ' + candidate.bookCount + ' book' + (candidate.bookCount === 1 ? '' : 's');
     if (!gameMarket && odds != null) marketNote += ' · ' + (odds > 0 ? '+' : '') + odds;
+    if (candidate?.kellyStakePct != null && Number(candidate.kellyStakePct) > 0) {
+      const stakePct = Math.round(Number(candidate.kellyStakePct) * 1000) / 10;
+      marketNote += ' · quarter-Kelly ' + stakePct + '% bankroll' + (candidate?.kellyCapped ? ' (capped)' : '');
+    }
     marketNote += '_';
     output.push(marketNote);
 
@@ -300,7 +326,7 @@ export function renderScreenerSummaryBlocks(
   if (researchTop.length) {
     output.push('');
     output.push('**Research-only statistical picks — NOT verified sportsbook lines.**');
-    output.push('_These players did not have a verified sportsbook line with positive modeled edge, so no odds, implied probability or EV are shown. The thresholds below are historical research labels, not bettable lines._');
+    output.push('_MLB, NFL, NBA and NHL players can appear here when no verified sportsbook price with positive modeled edge exists. These players did not have one, so no odds, implied probability, EV or Kelly stake are shown — none are invented. The thresholds below are historical research labels built from official game logs, not bettable lines._');
     output.push('');
     researchTop.forEach((candidate, index) => {
       output.push(...renderResearchCandidate(candidate, index));
@@ -317,23 +343,43 @@ export function renderScreenerSummaryBlocks(
     if (Number(g.noGameHistory ?? 0) > 0) gateParts.push(`${g.noGameHistory} player-market${g.noGameHistory === 1 ? '' : 's'} had no usable recent game log`);
     if (excluded > 0) gateParts.push(`${excluded} player-market${excluded === 1 ? '' : 's'} were excluded for a sample below the ${minimum ?? 'required'}-game minimum`);
     if (Number(g.insufficientCurrentSample ?? 0) > 0) gateParts.push(`${g.insufficientCurrentSample} lacked at least 3 current-season games (prior-season data is context only)`);
+    if (Number(g.lineOutsideProjection ?? 0) > 0) gateParts.push(`${g.lineOutsideProjection} had a model line too far from the player's own projection to be a bookable threshold`);
     if (Number(g.modelUnavailable ?? 0) > 0) gateParts.push(`${g.modelUnavailable} lacked a valid model probability`);
     if (Number(g.injuryExcluded ?? 0) > 0) gateParts.push(`${g.injuryExcluded} were excluded because the player is out/inactive on the current injury report`);
+    if (Number(g.injuryExcludedAtRanking ?? 0) > 0) gateParts.push(`${g.injuryExcludedAtRanking} were dropped at ranking because the player is out/inactive on the current injury report`);
     if (Number(g.belowConfidence ?? 0) > 0) gateParts.push(`${g.belowConfidence} scored below the confidence floor`);
+    if (Number(g.liveLineRejected ?? 0) > 0) gateParts.push(`${g.liveLineRejected} fell below the confidence floor after re-scoring at the live sportsbook line`);
     if (Number(g.duplicatePlayer ?? 0) > 0) gateParts.push(`${g.duplicatePlayer} were dropped as a second market for an already-selected player`);
+    if (Number(g.playersWithoutSupportedMarkets ?? 0) > 0) gateParts.push(`${g.playersWithoutSupportedMarkets} had no supported market for their position`);
     const providerNote = meta?.priceProviderAvailable === false
       ? ` No live odds provider returned prices (${meta?.priceProviderReason ?? 'unavailable'}), so only research-only picks were possible.`
       : '';
     const gateNote = gateParts.length ? ` Gate detail: ${gateParts.join('; ')}.` : '';
-    output.push('⚠️ **Shortfall:** only ' + shown + ' of ' + safeRequested + ' requested picks cleared the evidence floor.' + gateNote + providerNote + ' No picks were padded to reach the target.');
+    const diagnosisNote = meta?.diagnosis?.message ? ` ${meta.diagnosis.message}` : '';
+    output.push('⚠️ **Shortfall:** only ' + shown + ' of ' + safeRequested + ' requested picks cleared the evidence floor.' + gateNote + providerNote + diagnosisNote + ' No picks were padded to reach the target.');
   }
   output.push('');
-  output.push('_Player props prefer primary/consensus lines and label alternates. Moneyline confidence is explicitly two-sided no-vig market probability, not an independent team-performance forecast._');
+  output.push('_Player props prefer primary/consensus lines and label alternates. Moneyline confidence is explicitly two-sided no-vig market probability, not an independent team-performance forecast. Stake sizing is a quarter-Kelly estimate from the model probability and the shown price, capped at 2% of bankroll, and it is not a guarantee._');
   if (researchTop.length) {
-    output.push('_Research-only picks are excluded from slips, odds verification and the verified performance ledger._');
+    output.push('_Research-only picks are excluded from slips, odds verification and the verified performance ledger. Verify the current price on your sportsbook before acting on one._');
   }
   if (sgpLegs.length) {
-    output.push(''); output.push('```sgp'); output.push(JSON.stringify({ legs: sgpLegs })); output.push('```');
+    const guard = guardLegs(sgpLegs);
+    if (guard.blocked) {
+      // A duplicate or contradictory leg set is an authoring error, not a slip.
+      // Say so plainly rather than emitting a fence the client would render.
+      output.push('');
+      output.push('⚠️ **No slip is offered for this slate.** ' + guard.explanation);
+    } else {
+      for (const index of guard.correlated) {
+        if (sgpLegs[index]) sgpLegs[index].correlation = 'Correlated';
+      }
+      output.push('');
+      if (guard.report.level !== 'none') {
+        output.push('_Same-game legs share a driver. Sportsbooks price that correlation into same-game odds, so the combined probability is not the independent product and no extra value is implied._');
+      }
+      output.push('```sgp'); output.push(JSON.stringify({ legs: sgpLegs })); output.push('```');
+    }
   }
   for (const log of logs) {
     output.push(''); output.push('[PREDICTION_LOG]'); output.push(JSON.stringify(log));

@@ -8,6 +8,7 @@ import { executeToolBatch, type BatchToolCall } from './toolBatch.js';
 import { renderScreenerSummaryBlocks, type ScreenerMeta } from './screenerRenderer.js';
 import { resolveSlateDate } from './slateDate.js';
 import { hasCurrentMarketLine, parseParlayQualityPolicy } from '../lib/parlayQuality.js';
+import { supportsResearchFallback } from '../models/playerPropModel.js';
 
 export interface LlmConfig {
   configured: boolean;
@@ -679,10 +680,11 @@ export async function runAgent(
 
 /**
  * Decide which screener rows may be displayed. A row needs a current, verified
- * sportsbook line/price. NBA player props are the one exception: with no live
- * odds provider they are still shown as explicitly labeled research-only
- * statistical picks. Applies to both the deterministic and model-driven paths so
- * an unpriced non-NBA row can never be presented as a verified candidate.
+ * sportsbook line/price. Player props in every supported league (MLB, NFL, NBA,
+ * NHL) are the exception: with no live odds provider they are still shown as
+ * explicitly labeled research-only statistical picks. Applies to both the
+ * deterministic and model-driven paths, so an unpriced row can never be
+ * presented as a verified candidate.
  */
 export function selectDisplayableCandidates(candidates: any[]): any[] {
   return candidates.filter((candidate) => {
@@ -695,12 +697,12 @@ export function selectDisplayableCandidates(candidates: any[]): any[] {
     });
     if (priced) return true;
     // Research-only, model-derived lines must not crowd real offers out of the
-    // bounded structured pool before the final route checks run. NBA and NFL
-    // player props remain displayable only when the screener explicitly labeled
-    // them research-only; an unpriced legacy row stays fail-closed.
-    const sport = String(candidate.sport ?? '').toLowerCase();
+    // bounded structured pool before the final route checks run. Player props
+    // remain displayable only when the screener explicitly labeled them
+    // research-only; an unpriced legacy row stays fail-closed, and game markets
+    // always require a real price.
     return !game
-      && (sport === 'nba' || sport === 'nfl')
+      && supportsResearchFallback(candidate.sport)
       && (candidate.recommendationType === 'research' || candidate.researchOnly === true);
   });
 }

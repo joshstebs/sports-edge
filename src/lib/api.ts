@@ -294,6 +294,11 @@ export interface CalibrationBucket {
   roi: number;
   clvBeatRate: number;
   avgClvPercent: number;
+  /** 95% Clopper-Pearson interval for winRate. */
+  winRateCiLow: number;
+  winRateCiHigh: number;
+  /** False when avgModelProb sits inside the win-rate interval (within noise). */
+  calibrationDistinguishable: boolean;
 }
 
 /** Mirrors server/src/lib/clvTracker.ts SportMarketCalibration (GET /api/calibration rows). */
@@ -308,7 +313,10 @@ export interface SportMarketCalibration {
     overallRoi: number;
     overallClvBeatRate: number;
     avgCalibrationError: number;
-    /** Not currently emitted by the server; the dashboard renders an em-dash when absent. */
+    /** 95% Clopper-Pearson interval for overallWinRate. */
+    overallWinRateCiLow: number;
+    overallWinRateCiHigh: number;
+    /** Mean CLV across all evaluated legs (0 when no closing line was captured). */
     overallAvgClvPercent?: number | null;
   };
 }

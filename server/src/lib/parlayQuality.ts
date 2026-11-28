@@ -1,4 +1,5 @@
 import { propLineIntegrity } from '../models/propLineIntegrity.js';
+import { guardLegs } from './sgpLegGuard.js';
 
 export interface ParlayQualityPolicy {
   aggressive: boolean;
@@ -215,6 +216,8 @@ export interface StructuredParlayResult<T = any> {
   shortfall: number;
   requestedMin: number | null;
   requestedMax: number | null;
+  /** Set when the slip is refused outright (opposing or duplicate legs). */
+  blockedReason?: string;
 }
 
 function normalizedSelection(leg: Record<string, any>): string {
@@ -300,10 +303,32 @@ export function finalizeStructuredParlay<T extends Record<string, any>>(
   policy: ParlayQualityPolicy,
   nowMs = Date.now(),
 ): StructuredParlayResult<T> {
+  const incoming = Array.isArray(rawLegs) ? rawLegs : [];
+  // Opposite sides of one market can never both win, and de-duplication cannot
+  // fix that: refuse the whole slip with an explanation instead of shipping a
+  // contradiction. Pooled duplicates (the same leg arriving from both an sgp
+  // block and its prediction log) are still de-duplicated below, because that is
+  // a data-plumbing artefact rather than an authored contradiction.
+  const guard = guardLegs(incoming);
+  if (guard.opposing.length > 0) {
+    const conflicting = guard.opposing.map((index) => incoming[index]).filter(Boolean);
+    return {
+      legs: [],
+      qualified: [],
+      blocked: conflicting,
+      lineBlocked: [],
+      complete: false,
+      shortfall: requestedParlayShortfall(policy, 0),
+      requestedMin: policy.requestedMin,
+      requestedMax: policy.requestedMax,
+      blockedReason: guard.explanation,
+    };
+  }
+
   const unique: T[] = [];
   const duplicates: T[] = [];
   const seen = new Set<string>();
-  for (const leg of Array.isArray(rawLegs) ? rawLegs : []) {
+  for (const leg of incoming) {
     const key = structuredLegKey(leg);
     if (!normalizedSelection(leg) || seen.has(key)) {
       duplicates.push(leg);
