@@ -164,6 +164,7 @@ export async function findPlayer(
 ): Promise<{
   available: boolean;
   reason?: string;
+  inconclusive?: boolean;
   coverage?: { teams: number; succeeded: number; failed: number };
   player?: EspnRosterPlayer & { teamId: string; teamName: string };
 }> {
@@ -186,13 +187,19 @@ export async function findPlayer(
     let hit = flat.find((p) => normalizeName(p.displayName) === target);
     if (!hit) hit = flat.find((p) => normalizeName(p.displayName).includes(target));
     const coverage = { teams: teams.length, succeeded, failed: teams.length - succeeded };
-    // Distinguish "data unavailable" from "player genuinely absent": if every
-    // roster fetch failed we never looked at real rosters, so "not found" would
-    // be a false claim about the player.
-    if (!hit && succeeded === 0 && teams.length > 0) {
+    // Distinguish three states instead of reading every data gap as a miss.
+    // (1) Full outage: no roster answered, so the lookup never happened.
+    // (2) Inconclusive: coverage is incomplete, so a miss could be a data gap —
+    // the player may sit on a roster we could not read. (3) Genuine miss: every
+    // roster was read and the name is simply absent. The inconclusive flag lets
+    // callers branch without parsing prose.
+    if (!hit && (teams.length === 0 || succeeded < teams.length)) {
       return {
         available: false,
-        reason: `ESPN roster data unavailable (0 of ${teams.length} team rosters fetched); player lookup could not be performed`,
+        inconclusive: true,
+        reason: succeeded === 0
+          ? `ESPN roster data unavailable (0 of ${teams.length} team rosters fetched); player lookup could not be performed`
+          : `inconclusive: "${name}" not found among the ${succeeded} of ${teams.length} team rosters that were fetched`,
         coverage,
       };
     }
