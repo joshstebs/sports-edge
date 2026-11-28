@@ -217,6 +217,14 @@ Everything is additive. Removing the import and the two mount lines in `app.ts`
 restores the previous behaviour exactly; deleting the two directories removes the
 layer. No schema, storage, provider or pick-gating behaviour changes.
 
+For the cross-PR version of this — merge order with PR #62, what to check after
+each merge, and per-failure rollback actions — see
+[`merge-plan.md`](./merge-plan.md). Per-app sequencing is in
+[`integration-roadmap.md`](./integration-roadmap.md).
+
+The fastest rollback is configuration, not code: leave `DATA_ENGINE_SHADOW`
+unset, and the engine makes zero provider calls and every endpoint answers 404.
+
 ## 8. Verification performed for this change
 
 ```
@@ -224,8 +232,9 @@ npx tsc -p server/tsconfig.json --noEmit     0 errors
 npx tsc --noEmit -p tsconfig.json           0 errors
 npm run build:server                        exit 0
 npm run build                               exit 0
-node --import tsx --test test/dataEngine.*   68 pass, 0 fail
-npm test                                    372 pass, 0 fail
+node --import tsx --test test/dataEngine.*   84 pass, 0 fail
+npm test                                    405 pass, 0 fail (server) + 35 (frontend)
+# combined with PR #62 on integration/engine-odds-2026-11-28: same, 405 pass / 0 fail
 ```
 
 Not verified, and not claimed: live provider responses, real odds, or the effect

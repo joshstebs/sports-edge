@@ -12,7 +12,16 @@
 
 import { MemoryCacheStore, TtlCache, systemClock, type CacheStore, type CacheClock } from './cache.js';
 import { HealthRegistry, type ProviderHealthSnapshot } from './health.js';
-import { QuotaGuard, TokenBucket, type QuotaLimits, type QuotaStore, type QuotaUsage } from './rateLimit.js';
+import {
+  QuotaGuard,
+  TokenBucket,
+  type QuotaGuardSnapshot,
+  type QuotaLimits,
+  type QuotaStore,
+  type QuotaUsage,
+} from './rateLimit.js';
+import { resolveQuotaAccount } from './quotaAccount.js';
+import { EmptyResponseBreaker } from './emptyBreaker.js';
 import {
   ProviderClient,
   type FetchLike,
@@ -38,6 +47,9 @@ export * from './analyticsBridge.js';
 export * from './adapters/theOddsApi.js';
 export * from './adapters/fixtures.js';
 export * from './shadow.js';
+export * from './quotaAccount.js';
+export * from './integrity.js';
+export * from './emptyBreaker.js';
 
 /** A provider ready to be registered, with its own guard configuration. */
 export interface EngineProvider {
@@ -46,6 +58,15 @@ export interface EngineProvider {
   quota?: QuotaLimits;
   /** Durable/atomic quota backend; defaults to an in-process store (dev only). */
   quotaStore?: QuotaStore;
+  /**
+   * Share `quota` with every other league and app drawing on the same provider
+   * account. The budget becomes one counter for the account, not one per
+   * provider id: four leagues at 200/day is 800 requests against a 500-request
+   * key, which is how a shared subscription drains silently.
+   */
+  quotaAccount?: { accountId: string };
+  /** Lease label for spend attribution; defaults to the provider id. */
+  lease?: string;
   requestRate?: { capacity: number; refillPerSecond: number };
 }
 
@@ -57,6 +78,10 @@ export interface DataEngineOptions {
   cache?: TtlCache;
   openAfterFailures?: number;
   cooldownMs?: number;
+  /** Consecutive empty answers tolerated per query before it is paused. Default 3. */
+  emptyResponseThreshold?: number;
+  /** How long a paused query stays paused. Default 60 s. */
+  emptyResponseCooldownMs?: number;
 }
 
 export interface EngineHealthReport {
@@ -66,7 +91,7 @@ export interface EngineHealthReport {
       configured: boolean;
       capabilities: ProviderDescriptor['capabilities'];
       quoteMaxAgeSeconds: number;
-      quota: { usage: QuotaUsage; limits: QuotaLimits } | null;
+      quota: (QuotaGuardSnapshot & { usage: QuotaUsage }) | null;
       limiter: { tokens: number; capacity: number; refillPerSecond: number } | null;
     }
   >;
@@ -96,6 +121,11 @@ export function createDataEngine(opts: DataEngineOptions): DataEngine {
     cooldownMs: opts.cooldownMs,
     clock: { now: () => clock.now() },
   });
+  const breaker = new EmptyResponseBreaker({
+    ...(opts.emptyResponseThreshold !== undefined ? { threshold: opts.emptyResponseThreshold } : {}),
+    ...(opts.emptyResponseCooldownMs !== undefined ? { cooldownMs: opts.emptyResponseCooldownMs } : {}),
+    clock: { now: () => clock.now() },
+  });
   const clients = new Map<string, ProviderClient>();
   const loaders = new Map<string, () => Promise<LoadedData<unknown>>>();
   const quotas = new Map<string, QuotaGuard>();
@@ -104,13 +134,24 @@ export function createDataEngine(opts: DataEngineOptions): DataEngine {
   for (const provider of opts.providers) {
     const id = provider.descriptor.id;
     loaders.set(id, provider.load as () => Promise<LoadedData<unknown>>);
+    // An account-scoped guard is resolved through the process registry, so two
+    // leagues (or two apps) configured independently still get the same counter
+    // and the same lock. Mismatched limits or two stores throw rather than
+    // quietly creating a second budget.
     const quota = provider.quota
-      ? new QuotaGuard({
-          providerId: id,
-          limits: provider.quota,
-          ...(provider.quotaStore ? { store: provider.quotaStore } : {}),
-          clock: { now: () => clock.now() },
-        })
+      ? provider.quotaAccount
+        ? resolveQuotaAccount({
+            accountId: provider.quotaAccount.accountId,
+            limits: provider.quota,
+            ...(provider.quotaStore ? { store: provider.quotaStore } : {}),
+            clock: { now: () => clock.now() },
+          }).guard
+        : new QuotaGuard({
+            providerId: id,
+            limits: provider.quota,
+            ...(provider.quotaStore ? { store: provider.quotaStore } : {}),
+            clock: { now: () => clock.now() },
+          })
       : null;
     const limiter = provider.requestRate ? new TokenBucket({ ...provider.requestRate, clock: { now: () => clock.now() } }) : null;
     if (quota) quotas.set(id, quota);
@@ -124,6 +165,8 @@ export function createDataEngine(opts: DataEngineOptions): DataEngine {
         now: () => clock.now(),
         ...(limiter ? { limiter } : {}),
         ...(quota ? { quota } : {}),
+        breaker,
+        ...(provider.lease ? { lease: provider.lease } : {}),
       }),
     );
   }
@@ -171,6 +214,21 @@ export function createDataEngine(opts: DataEngineOptions): DataEngine {
 /** League keys the Odds API reference adapter can serve. */
 export const DEFAULT_ODDS_LEAGUES: readonly LeagueId[] = ['mlb', 'nba', 'nfl', 'nhl'];
 
+/** One provider key = one account = one budget. */
+export const THE_ODDS_API_ACCOUNT_ID = 'the-odds-api';
+
+/**
+ * Account-wide daily ceiling. Free plans are ~500 credits/month, so 200/day keeps
+ * a runaway loop from spending the month in one afternoon while still covering a
+ * normal slate; the 50-credit reserve keeps the tail unspent for manual use.
+ */
+export const THE_ODDS_API_ACCOUNT_LIMITS: QuotaLimits = {
+  dailyRequests: 200,
+  dailyCredits: 200,
+  creditsPerRequest: 1,
+  reserveCredits: 50,
+};
+
 /**
  * Providers built from the environment, as SportsEdge configures them today.
  *
@@ -188,9 +246,12 @@ export function buildEnvironmentProviders(env: Record<string, string | undefined
         id: `${THE_ODDS_API_DESCRIPTOR.id}:${league}`,
       },
       load: adapter.load,
-      // Free plans are ~500 credits/month; a per-day ceiling keeps a bug from
-      // spending the month in one afternoon.
-      quota: { dailyRequests: 200, dailyCredits: 200, creditsPerRequest: 1, reserveCredits: 50 },
+      // One key, one budget: the ceiling below is for the whole Odds API account,
+      // shared by every league (and every app). Per-league limits would multiply
+      // the real spend by the number of leagues.
+      quota: THE_ODDS_API_ACCOUNT_LIMITS,
+      quotaAccount: { accountId: THE_ODDS_API_ACCOUNT_ID },
+      lease: league,
       requestRate: { capacity: 10, refillPerSecond: 0.5 },
     } satisfies EngineProvider;
   });

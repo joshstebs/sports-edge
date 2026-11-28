@@ -144,6 +144,28 @@ is what makes the guarantee hold across isolates rather than just within one.
 `server/test/dataEngine.regression.test.ts` reproduces the old overspend first,
 then proves one winner out of five competing requests.
 
+**The budget belongs to the account, not the league.** `quotaAccount.ts` keeps one
+`QuotaGuard` per provider account in a process registry, so every league — and any
+second app — draws on one counter and one lock. Per-league limits were a real
+over-spend: four leagues at 200/day each permit 800 requests against a shared
+500-request key, and each league stays "within budget" while the account drains.
+Requests carry a lease label (`nba`, `edgeboard`) for attribution only; leases
+never divide the limit. Registering one account twice with different limits, or
+with two different stores, throws rather than creating a second budget.
+
+**Repeated empties stop spending.** `EmptyResponseBreaker` pauses a query after
+`threshold` (default 3) consecutive empty answers and refuses further calls for
+`cooldownMs` (default 60 s) *without contacting the provider*; any real data clears
+the streak. Empty answers are deliberately not cached, so without this a polling
+client on a quiet slate would spend the day's credits producing nothing.
+
+**Fresh is not the same as sound.** A payload can be one second old and still
+carry a market with a missing outcome or a `null` price. `integrity.ts` inspects
+every market: a market is quoted only when all of its outcomes map to a side and
+carry a plausible American price (|price| ≥ 100). One bad leg excludes the whole
+market, `integrity.ok` becomes false, and `isUsable()` returns false — the rows stay
+inspectable, but nothing may price a bet from them.
+
 Quota storage has two rules:
 
 1. **Fail closed.** If the store cannot be read or written, the reservation is
@@ -228,7 +250,7 @@ Not implemented, deliberately:
 
 ## 11. Tests
 
-`server/test/dataEngine.*.test.ts` — 68 cases, deterministic, no network, no keys:
+`server/test/dataEngine.*.test.ts` — 84 cases, deterministic, no network, no keys:
 
 | File | Covers |
 | --- | --- |
@@ -237,6 +259,13 @@ Not implemented, deliberately:
 | `dataEngine.guards.test.ts` | token bucket, request/credit budgets, UTC rollover, circuit open/half-open/close, error classification |
 | `dataEngine.adapter.test.ts` | full mapping, skipped-row reporting, timestamp fallbacks, cache hit, stale labelling, no-data, circuit trip, spend refusal, dedupe, HTTP classification, health report |
 | `dataEngine.regression.test.ts` | the independent-review findings: quota races, fail-closed freshness, durable quota, config validation, storage-failure refusal, cache isolation, oversized payloads, credential redaction, retry accounting, shadow path |
+| `dataEngine.integration.test.ts` | account quota shared across leagues and across two apps (plus the refusals for a second budget or a second store), market integrity for missing outcomes and invalid prices, empty-response pausing, and the shadow endpoint over real HTTP with mocked providers |
+
+Merged with PR #62, the whole server suite is **405 pass / 0 fail** (frontend 35
+pass), both typechecks 0 errors, both builds exit 0. Merge order, verification
+after each merge and the rollback plan are in [`merge-plan.md`](./merge-plan.md);
+per-app sequencing for EdgeBoard, High Five and HMbet is in
+[`integration-roadmap.md`](./integration-roadmap.md).
 
 Two bugs were found by these tests and fixed: a half-open circuit allowed a
 burst instead of one probe, and concurrent reads charged quota once per caller

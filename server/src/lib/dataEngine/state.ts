@@ -17,9 +17,14 @@
  *
  * A small amount of future skew is tolerated (default 120 s) because provider
  * clocks drift; beyond that the timestamp is rejected rather than clamped.
+ *
+ * Fresh is not the same as sound. A payload can be one second old and still
+ * contain a market whose outcomes or prices are malformed; `integrity` carries
+ * that verdict, and `isUsable()` requires both. See `integrity.ts`.
  */
 
 import type { ProviderErrorKind } from './errors.js';
+import type { MarketIntegrity } from './integrity.js';
 import type { Provenance } from './types.js';
 
 export type DataStatus = 'valid' | 'stale' | 'unavailable';
@@ -75,6 +80,12 @@ export interface DataEnvelope<T> {
   provenance: Provenance | null;
   /** Other providers that failed while this one succeeded. */
   degraded: DegradedNote[];
+  /**
+   * Present for quote payloads: whether every market in the response was
+   * structurally usable. `ok: false` means the envelope must not be treated as
+   * usable even when `status` is `valid`.
+   */
+  integrity?: MarketIntegrity;
 }
 
 function assertMaxAge(maxAgeSeconds: number): void {
@@ -158,6 +169,7 @@ export interface EnvelopeOptions {
   provenance?: Provenance | null;
   degraded?: DegradedNote[];
   clockSkewToleranceSeconds?: number;
+  integrity?: MarketIntegrity;
 }
 
 /**
@@ -178,6 +190,7 @@ export function envelopeFor<T>(data: T, opts: EnvelopeOptions): DataEnvelope<T> 
     reason: null,
     provenance: opts.provenance ?? null,
     degraded: opts.degraded ?? [],
+    ...(opts.integrity ? { integrity: opts.integrity } : {}),
   };
 }
 
@@ -195,9 +208,19 @@ export function unavailable<T>(
   };
 }
 
-/** True only for usable, in-window, provably current data. */
+/**
+ * True only for usable, in-window, provably current, structurally sound data.
+ *
+ * All three conditions matter: fresh data with a malformed market is not usable,
+ * and neither is well-formed data whose timestamp cannot be trusted.
+ */
 export function isUsable<T>(env: DataEnvelope<T>): env is DataEnvelope<T> & { data: T; status: 'valid' } {
-  return env.status === 'valid' && env.data !== null && env.freshness.problem === null;
+  return (
+    env.status === 'valid' &&
+    env.data !== null &&
+    env.freshness.problem === null &&
+    (env.integrity?.ok ?? true)
+  );
 }
 
 /** True when there is an observation, in-window or not. */
