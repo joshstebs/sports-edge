@@ -39,6 +39,7 @@ const ResearchDesk = lazy(() => import('./components/ResearchDesk'));
 const ExperienceApp = lazy(() => import('./ExperienceApp'));
 const Watchlist = lazy(() => import('./components/Watchlist'));
 const GameCenter = lazy(() => import('./components/GameCenter'));
+const DataFeeds = lazy(() => import('./components/DataFeeds'));
 
 const CHAT_STORAGE_KEY = 'sports-edge:chat:v2';
 const SLIP_STORAGE_KEY = 'sports-edge:betslip:v2';
@@ -697,6 +698,8 @@ function Workspace({
         return <MyPicks />;
       case 'results':
         return <Results />;
+      case 'feeds':
+        return <DataFeeds />;
       case 'model-lab':
         return user.role === 'admin' ? <ModelLab /> : null;
       case 'chat':
