@@ -26,10 +26,11 @@ function usable(model: PlayerPropModelResult | null): model is PlayerPropModelRe
 
 /**
  * Re-score both sides at the exact displayed sportsbook line. When no side
- * was requested, positive expected-value edges take priority over raw hit
- * probability; if neither side has positive edge, the model probability is
- * used as a fallback. This prevents a stale model-side choice at a nearby
- * screening line from becoming an under recommendation at a different book line.
+ * was requested, only a side with positive expected value may be chosen. If
+ * both priced sides have zero or negative edge, no selection is returned: a
+ * forced negative-edge pick is not a recommendation. Unpriced sides (no
+ * sportsbook offer) are evaluated on probability for research use only, so a
+ * genuine offer is always preferred over a model-derived screening line.
  */
 export function evaluatePropLine(input: PropLineEvaluationInput): PropLineEvaluation {
   const over = buildPlayerPropModel({
@@ -46,12 +47,20 @@ export function evaluatePropLine(input: PropLineEvaluationInput): PropLineEvalua
   if (!options.length) return { chosen: null, over: null, under: null, edgeOver: null, edgeUnder: null };
   let chosen: PlayerPropModelResult | null = null;
   if (input.requestedSide) {
-    chosen = input.requestedSide === 'over' ? (usable(over) ? over : null) : (usable(under) ? under : null);
+    // An explicit side request is still bounded by value when a price exists.
+    // An unpriced side has no edge to reject, so it remains a research choice.
+    const explicit = input.requestedSide === 'over' ? (usable(over) ? over : null) : (usable(under) ? under : null);
+    chosen = explicit && (explicit.estimatedEdge == null || explicit.estimatedEdge > 0) ? explicit : null;
   } else {
     const priced = options.filter((row) => row.side === 'over' ? input.oddsOver != null : input.oddsUnder != null);
-    const selectable = priced.length ? priced : options;
-    const positiveValue = selectable.filter((row) => row.estimatedEdge != null && row.estimatedEdge > 0);
-    const ranked = [...(positiveValue.length ? positiveValue : selectable)].sort((a, b) =>
+    const pool = priced.length ? priced : options;
+    const positiveValue = pool.filter((row) => row.estimatedEdge != null && row.estimatedEdge > 0);
+    // No positive edge: unpriced rows may still be researched, but a priced row
+    // at zero/negative value is never forced into a recommendation.
+    const selectable = positiveValue.length
+      ? positiveValue
+      : pool.filter((row) => row.estimatedEdge == null);
+    const ranked = [...selectable].sort((a, b) =>
       (b.estimatedEdge ?? -Infinity) - (a.estimatedEdge ?? -Infinity)
       || (b.probability ?? 0) - (a.probability ?? 0)
     );

@@ -217,8 +217,8 @@ test('five NFL research picks render without odds, with L5/L10 and individual ga
     }
 
     const rendered = renderScreenerSummaryBlocks(payload.candidates, 5, payload.slate);
-    assert.match(rendered, /Research-only statistical picks — NOT verified sportsbook lines/);
-    assert.match(rendered, /Research Pick — Odds Unavailable/);
+    assert.match(rendered, /Research candidates — NOT verified sportsbook lines/);
+    assert.match(rendered, /Research Candidate — Odds Unavailable/);
     assert.match(rendered, /L5 /);
     assert.match(rendered, /L10 /);
     assert.match(rendered, /last 5: G1 /);
@@ -247,8 +247,8 @@ test('deterministic NFL research runs without an LLM or odds provider', async ()
       [{ role: 'user', content: 'Give me 5 NFL player-prop picks for 2026-11-08 based on the last 5 and 10 games.' }],
       getToolSchemas(),
     );
-    assert.match(result.content, /Research-only statistical picks — NOT verified sportsbook lines/);
-    assert.match(result.content, /Research Pick — Odds Unavailable/);
+    assert.match(result.content, /Research candidates — NOT verified sportsbook lines/);
+    assert.match(result.content, /Research Candidate — Odds Unavailable/);
     assert.match(result.content, /NFL|Fixture Receiver/);
     assert.doesNotMatch(result.content, /```sgp/);
     assert.doesNotMatch(result.content, /\[PREDICTION_LOG\]/);
@@ -291,7 +291,7 @@ test('fewer than five current games fail closed instead of padding research pick
     const result = await FAST_SLATE_SCREENER_TOOL.handler({ sport: 'nfl', date: DATE, requestedPicks: 5 });
     assert.equal(result.available, false);
     assert.match(String(result.reason), /enough recent-game history/);
-    assert.doesNotMatch(JSON.stringify(result), /Research-only statistical picks/);
+    assert.doesNotMatch(JSON.stringify(result), /Research candidates/);
   } finally {
     restoreFetch();
     restoreKeys();
@@ -414,8 +414,8 @@ test('NFL research reaches the SSE client under strict evidence gating', async (
     assert.doesNotMatch(stream, /Recommendation withheld/);
     const delta = [...stream.matchAll(/^event: delta\ndata: (.*)$/gm)]
       .map((match) => JSON.parse(match[1]).text).join('');
-    assert.match(delta, /Research-only statistical picks — NOT verified sportsbook lines/);
-    assert.match(delta, /Research Pick — Odds Unavailable/);
+    assert.match(delta, /Research candidates — NOT verified sportsbook lines/);
+    assert.match(delta, /Research Candidate — Odds Unavailable/);
     assert.match(delta, /2026-11-08/);
     assert.doesNotMatch(stream, /event: sgp/);
     assert.doesNotMatch(stream, /\[PREDICTION_LOG\]/);

@@ -316,8 +316,11 @@ export function recommendationLegDisplayKey(leg: any): string {
 
 function isDisplayResearchCandidate(candidate: any): boolean {
   if (isDisplayGameMarket(candidate)) return false;
-  if (!supportsResearchFallback(candidate?.sport)) return false;
-  return candidate?.recommendationType === 'research' || candidate?.researchOnly === true;
+  if (candidate?.recommendationType === 'research' || candidate?.researchOnly === true) return true;
+  // Defense in depth: an explicit non-positive modeled edge is research even if
+  // a caller failed to mark it.
+  const edge = candidate?.estimatedEdge;
+  return edge != null && Number.isFinite(Number(edge)) && Number(edge) <= 0;
 }
 
 /** Remove machine-readable blocks; they are delivered as separate SSE events. */
@@ -371,7 +374,7 @@ export function composeOrdinaryRecommendation(input: OrdinaryRecommendationInput
     // show every qualified verified pick rather than hiding the answer.
     text = renderQualifiedLegList(qualified);
   } else {
-    text = '**No picks qualified.** No verified sportsbook pick or explicitly labeled research pick survived the current evidence checks. No data was invented to fill the request.';
+    text = '**No picks qualified.** No verified sportsbook pick or explicitly labeled research candidate survived the current evidence checks. No data was invented to fill the request.';
   }
 
   if (qualified.length < requested) {
@@ -379,7 +382,7 @@ export function composeOrdinaryRecommendation(input: OrdinaryRecommendationInput
     const researchShown = Math.min(research.length, Math.max(0, requested - qualified.length));
     text += `\n\n**Verification shortfall:** ${qualified.length} of ${requested} requested verified picks passed current line, evidence and quality checks${reasons.length ? ` (${reasons.join('; ')})` : ''}.`;
     if (researchShown) {
-      text += ` ${researchShown} research-only candidate${researchShown === 1 ? '' : 's'} shown separately ${researchShown === 1 ? 'is' : 'are'} not a sportsbook recommendation.`;
+      text += ` ${researchShown} research candidate${researchShown === 1 ? '' : 's'} shown separately ${researchShown === 1 ? 'is' : 'are'} not a sportsbook recommendation.`;
     }
     text += ' No picks were invented to fill the request.';
   }
@@ -815,7 +818,7 @@ chatRouter.post('/chat', async (req: Request, res: Response) => {
     // Explicitly labeled research-only statistical picks are not betting
     // recommendations, so strict unstructured-recommendation mode must allow
     // them through while still withholding unverified prose picks.
-    const hasLabeledResearch = /Research-only statistical picks|Research Pick — Odds Unavailable/i.test(finalText);
+    const hasLabeledResearch = /Research candidates? — NOT verified sportsbook lines|Research Candidate — Odds Unavailable/i.test(finalText);
     if (gateMode === 'strict' && !hadStructuredCandidates && !hasLabeledResearch && (looksLikeUnstructuredProp || asksForRecommendation)) {
       modelBlocked.add('unstructured-player-prop');
     }
