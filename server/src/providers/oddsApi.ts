@@ -21,6 +21,8 @@ const SPORT_KEYS: Record<string, string> = {
   football: 'americanfootball_nfl',
   nba: 'basketball_nba',
   basketball: 'basketball_nba',
+  nhl: 'icehockey_nhl',
+  hockey: 'icehockey_nhl',
 };
 
 let remaining: number | null = null;
@@ -32,6 +34,13 @@ export function oddsConfigured(): boolean {
 export function quotaRemaining(): number | null {
   return remaining;
 }
+
+// After an authentication failure (an invalid key, not quota exhaustion) the
+// provider backs off briefly instead of disabling itself until restart: a
+// latched failure is exactly how a misconfigured key read as permanent quota
+// exhaustion. Later calls retry once the backoff elapses.
+const AUTH_FAILURE_BACKOFF_MS = 60_000;
+let authRetryAt = 0;
 
 function key(): string | null {
   return process.env.THE_ODDS_API_KEY ?? process.env.ODDS_API_KEY ?? null;
@@ -46,17 +55,23 @@ async function getJson(url: string): Promise<{ ok: boolean; status: number; body
   });
   const rem = res.headers.get('x-requests-remaining');
   if (rem) remaining = parseInt(rem, 10);
+  const body = res.status === 204 ? null : await res.json().catch(() => null);
   if (res.status === 429) {
-    const body = await res.json().catch(() => null);
     if (body?.error_code === 'REQUEST_LIMIT_REACHED') remaining = 0;
   }
-  // 401 "Usage quota reached" also means exhausted — some plans emit 401
-  // instead of 429 when credits hit zero. Treat it the same so callers fall
-  // back to the next provider instead of surfacing a raw auth error.
+  // A 401 can mean quota exhaustion (some plans emit it instead of 429 when
+  // credits hit zero) or a genuinely invalid key. Exhaustion latches the quota
+  // as 0 honestly, so callers fall back to the next provider. An invalid key
+  // must NOT be latched as exhaustion — that disabled the provider until
+  // restart — so it records a short backoff instead and later calls retry.
   if (res.status === 401) {
-    remaining = 0;
+    const message = String(body?.message ?? '').toLowerCase();
+    if (message.includes('quota') || message.includes('usage')) {
+      remaining = 0;
+    } else {
+      authRetryAt = Date.now() + AUTH_FAILURE_BACKOFF_MS;
+    }
   }
-  const body = res.status === 204 ? null : await res.json().catch(() => null);
   return { ok: res.ok, status: res.status, body, headers: res.headers };
 }
 
@@ -93,6 +108,9 @@ export async function getFeaturedOdds(sport: string): Promise<OddsResult> {
   if (!sportKey) return { available: false, reason: `unknown sport "${sport}"`, source: SOURCE };
   if (remaining !== null && remaining < 50) {
     return { available: false, reason: 'quota low (x-requests-remaining < 50), skipping Odds API pulls', source: SOURCE, remaining };
+  }
+  if (Date.now() < authRetryAt) {
+    return { available: false, reason: 'Odds API authentication failed recently; retrying after a short backoff', source: SOURCE, remaining };
   }
   try {
     const { ok, status, body } = await getJson(
@@ -131,6 +149,9 @@ export async function getGameOdds(
   if (!sportKey) return { available: false, reason: `unknown sport "${sport}"`, source: SOURCE };
   if (remaining !== null && remaining < 50) {
     return { available: false, reason: 'quota low (x-requests-remaining < 50), skipping Odds API pulls', source: SOURCE, remaining };
+  }
+  if (Date.now() < authRetryAt) {
+    return { available: false, reason: 'Odds API authentication failed recently; retrying after a short backoff', source: SOURCE, remaining };
   }
   try {
     const { ok, status, body } = await getJson(
@@ -225,13 +246,32 @@ export async function getEventProps(
       }
       return { available: false, reason: `props HTTP ${status}` };
     }
-    if (Array.isArray(body) && body.length === 0) return { available: false, reason: 'no prop markets for this event' };
-    const bm = body?.bookmakers?.[0];
-    const markets = (bm?.markets ?? []).map((m: any) => ({
+    // The event-odds endpoint returns a single OBJECT (see header comment).
+    // Availability must mean "at least one real market": accept only a
+    // well-formed bookmaker list whose first usable bookmaker carries a
+    // non-empty markets array. Malformed bodies, zero bookmakers, and
+    // bookmakers whose markets arrays are all empty all read as unavailable
+    // instead of available with zero markets.
+    const bookmakers: any[] = Array.isArray(body?.bookmakers) ? body.bookmakers : [];
+    const bm = bookmakers.find(
+      (candidate: any) => Array.isArray(candidate?.markets) && candidate.markets.length > 0
+    ) ?? null;
+    if (!bm) {
+      return {
+        available: false,
+        reason:
+          bookmakers.length === 0
+            ? 'no prop markets offered for this event'
+            : bookmakers.length === 1
+              ? 'the only bookmaker returned no prop markets'
+              : `none of ${bookmakers.length} bookmakers returned prop markets`,
+      };
+    }
+    const markets = (bm.markets ?? []).map((m: any) => ({
       key: m.key,
       outcomes: (m.outcomes ?? []).map((o: any) => ({ name: o.name, point: o.point ?? null, price: o.price, impliedProbPct: o.price != null ? americanImplied(o.price) : null })),
     }));
-    return { available: true, reason: `bookmaker: ${bm?.title ?? 'n/a'}`, markets };
+    return { available: true, reason: `bookmaker: ${bm.title ?? 'n/a'}`, markets };
   } catch (e) {
     return { available: false, reason: `props fetch failed: ${(e as Error).message}` };
   }
