@@ -80,6 +80,22 @@ batting order posts are additionally marked `PRE-LINEUP / PROVISIONAL`.
 Moneyline, spread and total markets never produce research candidates: a team
 market without a price is an opinion, not a statistical row.
 
+### Analytics toolkit
+
+`server/src/lib/analytics/` holds the shared statistical modules: calibration
+(Platt, isotonic, Brier, calibration slope), confidence intervals, sample-size
+shrinkage, robust outlier handling, opponent adjustment, parlay-correlation
+bounds, de-vig/consensus/CLV, prediction-ledger reporting and a walk-forward
+backtester with leakage, survivorship, cherry-pick and fabricated-odds guards.
+They are dependency-free and import nothing from SportsEdge, so other apps can
+copy the folder.
+
+Read next: [integration](docs/analytics/README.md),
+[model comparison](docs/analytics/model-comparison.md),
+[licensing review](docs/analytics/licensing-review.md),
+[backtesting protocol](docs/analytics/backtesting-protocol.md),
+[per-app plan](docs/analytics/integration-plan.md).
+
 ## Model fallback chain
 The chat brain rotates through models when one is unavailable (Gemini free-tier quotas are per-model):
 `gemini-3.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` → (if `OPENAI_API_KEY` set) `gpt-4o-mini`.
