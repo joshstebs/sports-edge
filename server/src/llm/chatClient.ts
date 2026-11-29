@@ -26,9 +26,17 @@ function commandCodeKey(): string | undefined {
 }
 
 export function llmConfig(): LlmConfig {
-  // A Zen workspace policy budget can return permanent HTTP 429 errors even
-  // when the API key exists. Never let that disable independent providers.
-  // Prefer the configured low-cost providers and retain Zen as a final option.
+  const commandCode: LlmConfig | undefined = commandCodeKey() ? {
+    configured: true, provider: 'command-code', model: 'deepseek/deepseek-v4.1-flash',
+    models: ['deepseek/deepseek-v4.1-flash'], baseUrl: 'https://api.commandcode.ai/provider/v1',
+  } : undefined;
+  const openRouter: LlmConfig | undefined = process.env.OPENROUTER_API_KEY?.trim() ? {
+    configured: true, provider: 'openrouter', model: 'openrouter/free',
+    models: ['openrouter/free'], baseUrl: 'https://openrouter.ai/api/v1',
+  } : undefined;
+  if (commandCode) return { ...commandCode, fallback: openRouter };
+  if (openRouter) return openRouter;
+
   const providers: LlmConfig[] = [];
   if (process.env.GROQ_API_KEY) {
     const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
@@ -37,15 +45,6 @@ export function llmConfig(): LlmConfig {
   if (process.env.GEMINI_API_KEY) {
     const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
     providers.push({ configured: true, provider: 'gemini', model, models: [model], baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
-  }
-  if (process.env.OPENROUTER_API_KEY?.trim()) {
-    const model = process.env.OPENROUTER_MODEL?.trim() || 'openai/gpt-oss-120b';
-    providers.push({ configured: true, provider: 'openrouter', model, models: [model], baseUrl: 'https://openrouter.ai/api/v1' });
-  }
-  const commandCodeModel = process.env.COMMAND_CODE_MODEL?.trim() || process.env.COMMANDCODE_MODEL?.trim();
-  if (commandCodeKey() && commandCodeModel) {
-    providers.push({ configured: true, provider: 'command-code', model: commandCodeModel,
-      models: [commandCodeModel], baseUrl: 'https://api.commandcode.ai/provider/v1' });
   }
   if (process.env.OPENCODE_ZEN_API_KEY) {
     const model = process.env.OPENCODE_ZEN_MODEL || 'deepseek-v4.1-flash';

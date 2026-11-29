@@ -45,9 +45,10 @@ The deterministic `player_prop_model` supports MLB, NFL, NBA, and NHL player mar
 The admin workspace brings together BetTrack line movements, BetIQ model and bankroll analytics, and a unified history of tracked picks. The comparison uses BetIQ's settled pregame picks and model paper bets. See the [integration plan and local setup](docs/super-app.md).
 
 ## Model fallback chain
-The chat brain rotates through models when one is unavailable (Gemini free-tier quotas are per-model):
-`gemini-3.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` → (if `OPENAI_API_KEY` set) `gpt-4o-mini`.
-Set `GEMINI_MODEL`/`OPENAI_MODEL` in `server/.env` to override the primary. Also registered as a Windows user environment variable (`GEMINI_API_KEY`) — the server reads the env var first, then `server/.env`.
+
+Set `COMMAND_CODE_API_KEY` and `OPENROUTER_API_KEY` in the server environment. SportsEdge uses Command Code with `deepseek/deepseek-v4.1-flash` first, then OpenRouter with `openrouter/free`. The models are pinned so an older model setting cannot send fallback traffic to a paid model. Command Code also accepts `COMMANDCODE_API_KEY` or `CMD_API_KEY`. Legacy providers apply only when neither key is configured.
+
+`/api/health` reports the configured primary provider. An authenticated chat request and provider responses are needed to verify live picks and model access.
 
 ## Authentication
 
