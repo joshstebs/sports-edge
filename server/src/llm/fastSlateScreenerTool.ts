@@ -578,6 +578,7 @@ const handler = async (args: any): Promise<ToolOutcome> => {
   const maxPlayersCap = sameGame ? 36 : 40;
   const maxPlayers = Math.min(maxPlayersCap, Math.max(8, Number(args?.maxPlayers ?? defaultPlayers) || defaultPlayers));
   const minConfidence = Math.max(0.5, Math.min(0.75, Number(args?.minConfidence ?? 0.54) || 0.54));
+  const supplementalFill = args?.supplementalFill === true;
   const excludeNames = new Set<string>(
     Array.isArray(args?.exclude)
       ? args.exclude.map((n: any) => String(n ?? '').toLowerCase()).filter(Boolean)
@@ -893,19 +894,21 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     const formSide: 'over' | 'under' = liveLine != null ? finalModel.side : model.side;
     const baseForm = makeResearchForm(formSide);
     const sideOdds = finalModel.side === 'under' ? (live?.under ?? null) : (live?.over ?? null);
-    // The final recommendation gate (filterParlayQuality) only treats a leg
-    // as a core recommendation at >=58% confidence; between the 54% screen
-    // floor and 58% it is blocked as below the quality threshold. Labelling
-    // such a candidate "verified" here made the slate funnel report verified
-    // picks the answer then (correctly) refused to show (live 2026-11-29:
-    // NFL funnel said 1 verified, answer showed 0). Use the same core floor
-    // for the verified label; priced candidates below it stay visible as
-    // research with the real line as their threshold.
+    // The final recommendation gate (filterParlayQuality) treats a leg as a
+    // core recommendation at >=58% confidence. Between the 54% screen floor
+    // and 58% it may only fill an explicitly counted request (>=3 picks) as
+    // a supplemental leg. The verified label must match what the gate can
+    // actually show for THIS request: with supplementalFill the screen floor
+    // applies, otherwise the core floor applies and priced candidates below
+    // it stay visible as research with the real line as their threshold.
+    // (Live 2026-11-29 before this alignment: NFL funnel said 1 verified,
+    // the answer showed 0, and counted requests could not fill to 4-5.)
     const CORE_RECOMMENDATION_FLOOR = 0.58;
+    const verifiedFloor = supplementalFill ? minConfidence : Math.max(minConfidence, CORE_RECOMMENDATION_FLOOR);
     const verified = liveLine != null
       && sideOdds != null
       && finalModel.grade !== 'D'
-      && decisionProbability >= Math.max(minConfidence, CORE_RECOMMENDATION_FLOOR)
+      && decisionProbability >= verifiedFloor
       && decisionEdge != null
       && decisionEdge > 0
       && hasCurrentMarketLine({
@@ -1086,6 +1089,7 @@ export const FAST_SLATE_SCREENER_TOOL: ToolDef = {
       maxEvents: { type: 'number', description: 'Screen at most this many events (forced to one for same-game parlays)' },
       sameGame: { type: 'boolean', description: 'True for Same Game Parlay/SGP requests; scopes every candidate to one event' },
       minConfidence: { type: 'number', description: 'Decimal; default 0.54' },
+      supplementalFill: { type: 'boolean', description: 'True only when the user explicitly requested 3 or more picks/legs: priced candidates between the screen floor and 58% may be labelled verified so the final gate can use them as tagged supplemental fill. Leave unset for uncounted requests.' },
     },
     required: ['sport'],
   },

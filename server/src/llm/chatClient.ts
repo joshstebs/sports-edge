@@ -286,7 +286,7 @@ export function deterministicScreenerCalls(msgs: ChatMessage[], focusSport?: str
   const sport = intent.sport ?? focusSport?.toLowerCase()
     ?? (typeof systemFocus === 'string' ? /Focus analysis on (MLB|NFL|NBA|NHL)/i.exec(systemFocus)?.[1].toLowerCase() : undefined);
   if (!sport || !['mlb', 'nfl', 'nba', 'nhl'].includes(sport)) return [];
-  const args = { sport, requestedPicks: intent.requestedPicks ?? 5, ...resolveSlateDate(text) };
+  const args = { sport, requestedPicks: intent.requestedPicks ?? 5, supplementalFill: parseParlayQualityPolicy(text).targetFill, ...resolveSlateDate(text) };
   const calls: BatchToolCall[] = [];
   if (intent.requestKind !== 'game_market' && !intent.gameMarket) {
     const call = patchScreenerCall({ index: 0, id: 'deterministic_props', name: 'slate_candidate_screener',

@@ -461,6 +461,27 @@ export async function getConsensusSlatePrices(
   // its entire timeout; serial fallbacks then miss the screener budget.
   const sharpFallback = getSharpSlatePrices(sport);
   const proplineFallback = propline.getProplineSlatePrices(sport);
+  // Merge every source instead of returning the first non-empty one: SGO
+  // keeps priority per player+market, PropLine fills its gaps, SharpAPI
+  // fills the rest. The old first-hit behaviour meant a slate where SGO
+  // priced only some players never saw the other feeds' prices at all, so
+  // model-qualified candidates stayed unpriced and could not be recommended.
+  const mergedByKey = new Map<string, SharpPrice>();
+  const mergedAlternates = new Map<string, SharpPrice[]>();
+  const absorb = (result: SlatePriceResult | null | undefined) => {
+    if (!result?.available) return;
+    for (const [key, price] of result.byKey) {
+      if (!mergedByKey.has(key)) mergedByKey.set(key, price);
+    }
+    for (const [key, rows] of result.alternatesByKey) {
+      const current = mergedAlternates.get(key) ?? [];
+      const seenLines = new Set(current.map((row) => row.line));
+      for (const row of rows) {
+        if (!seenLines.has(row.line)) { current.push(row); seenLines.add(row.line); }
+      }
+      if (current.length) mergedAlternates.set(key, current);
+    }
+  };
   try {
     const result = await sgo.getSgoSlateEvents(sport, 12);
     if (result.available && Array.isArray(result.events)) {
@@ -505,14 +526,14 @@ export async function getConsensusSlatePrices(
         byKey.set(key, { ...primary, lineType: 'primary', isAlternate: false, consensusRank: 1, lineLabel: 'PRIMARY / CONSENSUS LINE' });
         if (offers.length > 1) alternatesByKey.set(key, offers.slice(1).map((row, index) => ({ ...row, lineType: 'alternate', isAlternate: true, consensusRank: index + 2, lineLabel: 'ALTERNATE LINE' })));
       }
-      if (byKey.size) return { available: true, byKey, alternatesByKey };
+      if (byKey.size) absorb({ available: true, byKey, alternatesByKey });
     }
   } catch (error) {
     console.warn('[slateDiscovery] SGO consensus props unavailable: ' + (error as Error).message);
   }
-  // PropLine is a full player-prop feed (real lines + prices); prefer it over the
-  // SharpAPI fallback when it answered, and keep SharpAPI as the last resort.
-  const proplineResult = await proplineFallback.catch(() => null);
-  if (proplineResult?.available) return proplineResult as SlatePriceResult;
-  return sharpFallback;
+  absorb(await proplineFallback.catch(() => null));
+  const sharpResult = await sharpFallback.catch(() => null);
+  absorb(sharpResult);
+  if (mergedByKey.size) return { available: true, byKey: mergedByKey, alternatesByKey: mergedAlternates };
+  return sharpResult ?? { available: false, reason: 'no price source returned props', byKey: new Map(), alternatesByKey: new Map() };
 }
