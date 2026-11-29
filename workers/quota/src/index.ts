@@ -4,23 +4,31 @@
  * The Durable Object is the state; this Worker is the policy:
  *
  * - **Authenticated.** Every data route requires an HMAC-SHA256 signature over
- *   `timestamp \n method \n path \n body`, keyed by a Worker secret the app never
- *   ships to a browser. Verification uses `crypto.subtle.verify`, which is
- *   constant-time, and the comparison is never done by hand.
- * - **Replay-resistant.** Timestamps outside a small window are rejected, so a
- *   captured request cannot be replayed later; the object's own counter is the
- *   second line of defence (a replay inside the window still costs budget, which
- *   is why the window is seconds, not minutes).
+ *   `timestamp \n method \n path \n requestId \n body`, keyed by a Worker secret
+ *   the app never ships to a browser. Verification uses `crypto.subtle.verify`,
+ *   which is constant-time, and the comparison is never done by hand.
+ * - **Two different replay defences, deliberately.** A stale timestamp (outside
+ *   `QUOTA_MAX_REPLAY_SKEW_SECONDS`) is rejected here — that is *freshness*.
+ *   A fresh duplicate is caught by the object's request-id ledger and answered
+ *   from the cached decision, without charging again — that is *idempotency*.
+ *   The id is inside the signature, so it cannot be swapped.
  * - **Bounded.** Bodies are capped before they are read into memory, and one
  *   reservation may not ask for more than 100 requests.
  * - **Observable.** One JSON log line per decision: account, day, requests,
- *   credits, allowed, duration. That is the monitoring story, and it fits in
- *   Workers Logs on the free plan.
+ *   credits, allowed, replayed, duration. That is the monitoring story, and it
+ *   fits in Workers Logs on the free plan.
  *
  * It holds no provider credentials and makes no outbound request.
  */
 
 import type { QuotaObjectEnv } from './quotaObject';
+import {
+  QUOTA_REQUEST_ID_HEADER,
+  QUOTA_SIGNATURE_HEADER,
+  QUOTA_TIMESTAMP_HEADER,
+  isQuotaRequestId,
+  quotaSignaturePayload,
+} from '../../../server/src/lib/dataEngine/quotaSignature';
 
 export { QuotaAccount } from './quotaObject';
 
@@ -50,14 +58,15 @@ const hexToBytes = (hex: string): Uint8Array | null => {
 async function verifySignature(
   request: Request,
   path: string,
+  requestId: string,
   body: string,
   env: Env,
 ): Promise<'ok' | 'missing' | 'stale' | 'bad_signature' | 'not_configured'> {
   const secret = env.QUOTA_SHARED_SECRET;
   if (!secret) return 'not_configured';
 
-  const rawTimestamp = request.headers.get('x-quota-timestamp');
-  const rawSignature = request.headers.get('x-quota-signature');
+  const rawTimestamp = request.headers.get(QUOTA_TIMESTAMP_HEADER);
+  const rawSignature = request.headers.get(QUOTA_SIGNATURE_HEADER);
   if (!rawTimestamp || !rawSignature) return 'missing';
 
   const timestamp = Number(rawTimestamp);
@@ -78,10 +87,15 @@ async function verifySignature(
     false,
     ['verify'],
   );
-  const payload = new TextEncoder().encode(`${timestamp}\n${request.method}\n${path}\n${body}`);
+  const payload = new TextEncoder().encode(
+    quotaSignaturePayload({ timestamp, method: request.method, path, requestId, body }),
+  );
   const valid = await crypto.subtle.verify('HMAC', key, signature, payload);
   return valid ? 'ok' : 'bad_signature';
 }
+
+const unauthorized = (auth: string): Response =>
+  json({ error: auth }, auth === 'not_configured' ? 500 : 401);
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -90,6 +104,35 @@ export default {
 
     // Liveness only: no account ids, no usage, no budget.
     if (url.pathname === '/health') return json({ status: 'ok', service: 'sportsedge-quota' });
+
+    // Test-only control route, absent unless the local test config sets the flag.
+    if (url.pathname === '/test/seed' && request.method === 'POST') {
+      if (env.QUOTA_TEST_SEED !== 'true') return json({ error: 'not_found' }, 404);
+      const body = await request.text();
+      if (body.length > MAX_BODY_CHARS) return json({ error: 'body_too_large' }, 413);
+      const auth = await verifySignature(request, url.pathname, '', body, env);
+      if (auth !== 'ok') return unauthorized(auth);
+      let parsed: { account?: string; usage?: unknown };
+      try {
+        parsed = JSON.parse(body) as { account?: string; usage?: unknown };
+      } catch {
+        return json({ error: 'invalid_body', message: 'body must be JSON' }, 400);
+      }
+      const account = parsed?.account;
+      if (typeof account !== 'string' || !account || account.length > 96) {
+        return json({ error: 'invalid_body', message: 'account is required' }, 400);
+      }
+      const stub = env.QUOTA.get(env.QUOTA.idFromName(account));
+      const upstream = await stub.fetch(`https://quota.internal/accounts/${encodeURIComponent(account)}/__seed`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ usage: parsed.usage ?? null }),
+      });
+      return new Response(await upstream.text(), {
+        status: upstream.status,
+        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      });
+    }
 
     const parts = url.pathname.split('/').filter(Boolean);
     // /accounts/:accountId/(reserve|usage)
@@ -106,10 +149,15 @@ export default {
     const body = action === 'reserve' ? await request.text() : '';
     if (body.length > MAX_BODY_CHARS) return json({ error: 'body_too_large' }, 413);
 
-    const auth = await verifySignature(request, url.pathname, body, env);
-    if (auth !== 'ok') {
-      const status = auth === 'not_configured' ? 500 : 401;
-      return json({ error: auth }, status);
+    const requestId = action === 'reserve' ? (request.headers.get(QUOTA_REQUEST_ID_HEADER) ?? '') : '';
+
+    // Authenticate first: an unauthenticated caller learns nothing, not even
+    // whether its request was shaped correctly.
+    const auth = await verifySignature(request, url.pathname, requestId, body, env);
+    if (auth !== 'ok') return unauthorized(auth);
+
+    if (action === 'reserve' && !isQuotaRequestId(requestId)) {
+      return json({ error: 'missing_request_id', message: 'a reservation requires a request id header' }, 400);
     }
 
     if (action === 'reserve') {
@@ -126,13 +174,17 @@ export default {
     const stub = env.QUOTA.get(env.QUOTA.idFromName(accountId));
     const upstream = await stub.fetch(`https://quota.internal/accounts/${encodeURIComponent(accountId)}/${action}`, {
       method: request.method,
-      ...(body ? { body, headers: { 'content-type': 'application/json' } } : {}),
+      ...(body ? { body, headers: { 'content-type': 'application/json', [QUOTA_REQUEST_ID_HEADER]: requestId } } : {}),
     });
 
     const text = await upstream.text();
     const decision = (() => {
       try {
-        return JSON.parse(text) as { allowed?: boolean; usage?: { day?: string; requests?: number; credits?: number } };
+        return JSON.parse(text) as {
+          allowed?: boolean;
+          replayed?: boolean;
+          usage?: { day?: string; requests?: number; credits?: number };
+        };
       } catch {
         return null;
       }
@@ -147,6 +199,7 @@ export default {
         action,
         status: upstream.status,
         allowed: decision?.allowed ?? null,
+        replayed: decision?.replayed ?? false,
         day: decision?.usage?.day ?? null,
         requests: decision?.usage?.requests ?? null,
         credits: decision?.usage?.credits ?? null,

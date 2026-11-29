@@ -29,6 +29,12 @@ import {
   type QuotaUsage,
   type ReservationRequest,
 } from './quotaStore.js';
+import {
+  QUOTA_REQUEST_ID_HEADER,
+  QUOTA_SIGNATURE_HEADER,
+  QUOTA_TIMESTAMP_HEADER,
+  quotaSignaturePayload,
+} from './quotaSignature.js';
 
 export type QuotaStoreKind = QuotaStore['kind'];
 export type QuotaStoreMode = 'durable' | 'memory' | 'refusing';
@@ -44,8 +50,9 @@ export interface HttpQuotaStubOptions {
 }
 
 /**
- * Speaks to the quota Worker the same way the Worker speaks to its Durable
- * Object, with an HMAC over `timestamp \n method \n path \n body`.
+ * The credential never travels in a URL or body: only the HMAC does. The key is
+ * imported per request because `crypto.subtle` keys are cheap here and keeping
+ * no module-level secret makes the lifecycle obvious.
  */
 export class HttpQuotaStub implements QuotaObjectStub {
   private readonly baseUrl: string;
@@ -66,10 +73,9 @@ export class HttpQuotaStub implements QuotaObjectStub {
     this.timeoutMs = opts.timeoutMs ?? 3000;
   }
 
-  private sign(timestamp: number, method: string, path: string, body: string): string {
-    return createHmac('sha256', this.secret)
-      .update(`${timestamp}\n${method}\n${path}\n${body}`)
-      .digest('hex');
+  private sign(timestamp: number, method: string, path: string, requestId: string, body: string): string {
+    const payload = quotaSignaturePayload({ timestamp, method, path, requestId, body });
+    return createHmac('sha256', this.secret).update(payload).digest('hex');
   }
 
   async fetch(
@@ -78,16 +84,24 @@ export class HttpQuotaStub implements QuotaObjectStub {
   ): Promise<Response> {
     const url = new URL(input);
     const path = url.pathname;
-    const method = init?.method ?? 'GET';
+    const method = (init?.method ?? 'GET').toUpperCase();
     const body = method === 'GET' ? '' : (init?.body ?? '');
+    const requestId = method === 'GET' ? '' : (init?.headers?.[QUOTA_REQUEST_ID_HEADER] ?? '');
+    if (method !== 'GET' && !requestId) {
+      // A reservation without an idempotency key cannot be safely retried, and
+      // the Worker would reject it anyway. Fail here, before anything is spent.
+      throw new QuotaConfigurationError('requestId', 'a reservation requires a request id');
+    }
     const timestamp = Math.floor(this.clock.now() / 1000);
 
     return fetch(`${this.baseUrl}${path}`, {
       method,
       headers: {
         'content-type': 'application/json',
-        'x-quota-timestamp': String(timestamp),
-        'x-quota-signature': this.sign(timestamp, method, path, body),
+        [QUOTA_TIMESTAMP_HEADER]: String(timestamp),
+        [QUOTA_SIGNATURE_HEADER]: this.sign(timestamp, method, path, requestId, body),
+        ...(requestId ? { [QUOTA_REQUEST_ID_HEADER]: requestId } : {}),
+        ...(init?.headers ?? {}),
       },
       ...(body ? { body } : {}),
       signal: AbortSignal.timeout(this.timeoutMs),
