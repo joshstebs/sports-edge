@@ -116,8 +116,8 @@ Expected footprint of this deployment — the whole reason it is approved:
 
 | Resource | Count | Cost |
 | --- | --- | --- |
-| Worker | 2 (staging + production) | $0 |
-| Durable Object class / namespace | 1 class, 2 namespaces (one per Worker) | $0 |
+| Worker | 1 now (staging); 2 once production is approved | $0 |
+| Durable Object class / namespace | 1 class; 1 namespace per Worker | $0 |
 | Cron triggers · KV · D1 · R2 · routes | 0 | $0 |
 | Requests per acceptance run | ~40 | $0 |
 | Requests per normal SportsEdge day | < 1,000 (200 provider calls ceiling) | $0 |
