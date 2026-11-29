@@ -36,6 +36,8 @@ export interface Env extends QuotaObjectEnv {
   QUOTA: DurableObjectNamespace;
   QUOTA_SHARED_SECRET: string;
   QUOTA_MAX_REPLAY_SKEW_SECONDS?: string;
+  /** Test-only (staging): seeding is limited to account ids with this prefix. */
+  QUOTA_TEST_SEED_PREFIX?: string;
 }
 
 const MAX_BODY_CHARS = 4096;
@@ -121,6 +123,15 @@ export default {
       const account = parsed?.account;
       if (typeof account !== 'string' || !account || account.length > 96) {
         return json({ error: 'invalid_body', message: 'account is required' }, 400);
+      }
+      // Staging sets this so the seed route can only ever touch synthetic state,
+      // even if a real account id is added to the staging limits by mistake.
+      const prefix = env.QUOTA_TEST_SEED_PREFIX;
+      if (prefix && !account.startsWith(prefix)) {
+        return json(
+          { error: 'forbidden_account', message: `test seeding is limited to accounts prefixed "${prefix}"` },
+          403,
+        );
       }
       const stub = env.QUOTA.get(env.QUOTA.idFromName(account));
       const upstream = await stub.fetch(`https://quota.internal/accounts/${encodeURIComponent(account)}/__seed`, {

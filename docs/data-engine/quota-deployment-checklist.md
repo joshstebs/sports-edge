@@ -4,6 +4,12 @@
 fewest moving parts. **Not executed** — no Cloudflare credential exists in this
 environment. Everything below is copy-pasteable once a token is supplied.
 
+> Staging comes first: deploy `quota/wrangler.staging.jsonc` and run the 18-check
+> acceptance suite before this production checklist. See
+> [`quota-staging-acceptance.md`](./quota-staging-acceptance.md) and
+> [`../platform/quota-deployment-access.md`](../platform/quota-deployment-access.md)
+> for the scoped-token arrangement.
+
 ## 0. What the deployment consists of
 
 | Resource | Count | Cost |

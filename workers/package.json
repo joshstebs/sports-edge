@@ -7,6 +7,7 @@
     "dev:quota": "wrangler dev --config quota/wrangler.jsonc --local --port 8788",
     "test": "npm run test:quota",
     "test:quota": "node --test test/quota.test.mjs",
+    "acceptance": "node scripts/quota-acceptance.mjs",
     "deploy:quota": "wrangler deploy --config quota/wrangler.jsonc",
     "typecheck": "tsc -p quota/tsconfig.json --noEmit"
   },

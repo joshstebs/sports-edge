@@ -479,7 +479,14 @@ export class DurableObjectQuotaStore implements QuotaStore {
   }
 
   async read(): Promise<QuotaUsage | null> {
-    const response = await this.stub.fetch(storePath(this.providerId, 'usage'), { method: 'GET' });
+    let response: Response;
+    try {
+      response = await this.stub.fetch(storePath(this.providerId, 'usage'), { method: 'GET' });
+    } catch (error) {
+      // A transport failure is a store failure, not an unexpected crash: callers
+      // switch on QuotaStoreError to decide between "unavailable" and "bug".
+      throw new QuotaStoreError(`quota store unreachable: ${(error as Error).message}`, true);
+    }
     if (!response.ok) {
       // "Cannot read the budget" must not look like "no spend yet".
       throw new QuotaStoreError(`durable quota object returned HTTP ${response.status} for usage`, true);
