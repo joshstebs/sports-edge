@@ -5,8 +5,8 @@
 HERMES_ENV="$HOME/.hermes/.env"
 if [ -f "$HERMES_ENV" ]; then
   # Values are plain single tokens; strip any quote characters defensively.
-  eval "$(grep -E '^(export )?(OPENCODE_GO_API_KEY|OPENCODE_ZEN_API_KEY|OPENROUTER_API_KEY|GROQ_API_KEY)=' "$HERMES_ENV" | sed 's/^export //' | tr -d '"' | tr -d "'" | sed 's/^/export /')"
+  eval "$(grep -E '^(export )?(COMMANDCODE_API_KEY|OPENCODE_GO_API_KEY|OPENCODE_ZEN_API_KEY|OPENROUTER_API_KEY|GROQ_API_KEY)=' "$HERMES_ENV" | sed 's/^export //' | tr -d '"' | tr -d "'" | sed 's/^/export /')"
 fi
-echo "keys: GO=${OPENCODE_GO_API_KEY:+set} ZEN=${OPENCODE_ZEN_API_KEY:+set} GROQ=${GROQ_API_KEY:+set} OR=${OPENROUTER_API_KEY:+set}"
+echo "keys: CC=${COMMANDCODE_API_KEY:+set} GO=${OPENCODE_GO_API_KEY:+set} ZEN=${OPENCODE_ZEN_API_KEY:+set} GROQ=${GROQ_API_KEY:+set} OR=${OPENROUTER_API_KEY:+set}"
 cd /home/ubuntu/sports-edge/server
 exec node --import tsx src/server.ts

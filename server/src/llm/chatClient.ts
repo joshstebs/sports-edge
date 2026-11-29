@@ -23,8 +23,19 @@ export interface LlmConfig {
 export function llmConfig(): LlmConfig {
   // A Zen workspace policy budget can return permanent HTTP 429 errors even
   // when the API key exists. Never let that disable independent providers.
-  // Prefer the configured low-cost providers and retain Zen as a final option.
+  // Primary: CommandCode (DeepSeek, cheap). Fallback: OpenRouter, then the
+  // previously configured providers, with Zen retained as a final option.
+  // CommandCode (commandcode.ai) and OpenCode Zen (opencode.ai) are
+  // different providers — do not conflate them.
   const providers: LlmConfig[] = [];
+  if (process.env.COMMANDCODE_API_KEY) {
+    const model = process.env.COMMANDCODE_MODEL || 'deepseek/deepseek-v4.1-flash';
+    providers.push({ configured: true, provider: 'commandcode', model, models: [model], baseUrl: 'https://api.commandcode.ai/provider/v1' });
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    const model = process.env.OPENROUTER_MODEL || 'openai/gpt-oss-120b';
+    providers.push({ configured: true, provider: 'openrouter', model, models: [model], baseUrl: 'https://openrouter.ai/api/v1' });
+  }
   if (process.env.GROQ_API_KEY) {
     const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
     providers.push({ configured: true, provider: 'groq', model, models: [model], baseUrl: 'https://api.groq.com/openai/v1' });
@@ -32,10 +43,6 @@ export function llmConfig(): LlmConfig {
   if (process.env.GEMINI_API_KEY) {
     const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
     providers.push({ configured: true, provider: 'gemini', model, models: [model], baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
-  }
-  if (process.env.OPENROUTER_API_KEY) {
-    const model = process.env.OPENROUTER_MODEL || 'openai/gpt-oss-120b';
-    providers.push({ configured: true, provider: 'openrouter', model, models: [model], baseUrl: 'https://openrouter.ai/api/v1' });
   }
   if (process.env.OPENCODE_ZEN_API_KEY) {
     const model = process.env.OPENCODE_ZEN_MODEL || 'deepseek-v4.1-flash';
@@ -328,7 +335,7 @@ async function tryModel(
   cb: StreamCallbacks
 ): Promise<TryResult> {
   const url = `${pc.baseUrl}/chat/completions`;
-  const apiKey = pc.provider === 'gemini' ? process.env.GEMINI_API_KEY : pc.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : pc.provider === 'opencode-go' ? process.env.OPENCODE_GO_API_KEY : pc.provider === 'opencode-zen' ? process.env.OPENCODE_ZEN_API_KEY : pc.provider === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
+  const apiKey = pc.provider === 'commandcode' ? process.env.COMMANDCODE_API_KEY : pc.provider === 'gemini' ? process.env.GEMINI_API_KEY : pc.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : pc.provider === 'opencode-go' ? process.env.OPENCODE_GO_API_KEY : pc.provider === 'opencode-zen' ? process.env.OPENCODE_ZEN_API_KEY : pc.provider === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
 
   // Identify application traffic honestly and keep routing/cache affinity stable.
   const extraHeaders: Record<string, string> = {};

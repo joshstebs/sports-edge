@@ -3,6 +3,7 @@
 // Reads keys from env (server/.env + ~/.hermes/.env loaded by caller).
 
 const PROBES = [
+  { provider: 'commandcode', baseUrl: 'https://api.commandcode.ai/provider/v1', keyEnv: 'COMMANDCODE_API_KEY', models: ['deepseek/deepseek-v4.1-flash'] },
   { provider: 'opencode-go', baseUrl: 'https://opencode.ai/zen/go/v1', keyEnv: 'OPENCODE_GO_API_KEY', models: ['deepseek-v4-flash', 'deepseek-v4-pro', 'kimi-k3'] },
   { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', models: ['meta-llama/llama-3.3-70b-instruct', 'openai/gpt-oss-120b'] },
   { provider: 'opencode-zen', baseUrl: 'https://opencode.ai/zen/v1', keyEnv: 'OPENCODE_ZEN_API_KEY', models: ['deepseek-v4-flash-free', 'hy3-free', 'nemotron-3-ultra-free'] },
