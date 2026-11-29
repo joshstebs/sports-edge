@@ -118,7 +118,7 @@ healthRouter.get('/sources', (_req, res) => {
       provider: cfg.configured ? cfg.provider : null,
       model: cfg.configured ? cfg.model : null,
       baseUrl: cfg.configured ? cfg.baseUrl : null,
-      hint: 'set GEMINI_API_KEY or OPENAI_API_KEY in server/.env',
+      hint: 'Set COMMAND_CODE_API_KEY (aliases: COMMANDCODE_API_KEY, CMD_API_KEY) or OPENROUTER_API_KEY. The OpenRouter fallback is pinned to openrouter/free.',
     },
     sources,
     sourcePolicy: {

@@ -97,9 +97,10 @@ Read next: [integration](docs/analytics/README.md),
 [per-app plan](docs/analytics/integration-plan.md).
 
 ## Model fallback chain
-The chat brain rotates through models when one is unavailable (Gemini free-tier quotas are per-model):
-`gemini-3.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` → (if `OPENAI_API_KEY` set) `gpt-4o-mini`.
-Set `GEMINI_MODEL`/`OPENAI_MODEL` in `server/.env` to override the primary. Also registered as a Windows user environment variable (`GEMINI_API_KEY`) — the server reads the env var first, then `server/.env`.
+
+Set `COMMAND_CODE_API_KEY` (aliases: `COMMANDCODE_API_KEY`, `CMD_API_KEY`) as the primary provider. The model comes from `COMMAND_CODE_MODEL`/`COMMANDCODE_MODEL` and defaults to `deepseek/deepseek-v4.1-flash`. The only fallback is OpenRouter's free router, pinned to `openrouter/free`; `OPENROUTER_MODEL` is ignored on that path so a stale paid slug cannot produce an unexpected charge. Legacy providers apply only when neither primary key is configured. LLM routing is separate from the shared data-engine account quota (`server/src/lib/dataEngine/quotaAccount.ts`); adding a provider neither creates nor bypasses that budget.
+
+`/api/health` reports the configured primary provider. An authenticated chat request and provider responses are needed to verify live picks and model access.
 
 ## Authentication
 

@@ -452,7 +452,7 @@ chatRouter.post('/chat', async (req: Request, res: Response) => {
   res.flushHeaders?.();
 
   if (!cfg.configured && !deterministicScreenerCalls(rawMessages, sport).length) {
-    sse(res, 'error', { message: 'No LLM API key configured. Add OPENCODE_ZEN_API_KEY to enable DeepSeek Flash with high reasoning.' });
+    sse(res, 'error', { message: 'No LLM provider configured. Set COMMAND_CODE_API_KEY (or COMMANDCODE_API_KEY/CMD_API_KEY) or OPENROUTER_API_KEY in the server environment.' });
     res.end();
     return;
   }

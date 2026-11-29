@@ -20,10 +20,40 @@ export interface LlmConfig {
   fallback?: LlmConfig;
 }
 
+const COMMAND_CODE_DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
+// Pinned so a stale paid OPENROUTER_MODEL on the deployment cannot turn the
+// fallback into an unexpected charge.
+const FREE_OPENROUTER_MODEL = 'openrouter/free';
+
+function commandCodeKey(): string | undefined {
+  return process.env.COMMAND_CODE_API_KEY?.trim()
+    || process.env.COMMANDCODE_API_KEY?.trim()
+    || process.env.CMD_API_KEY?.trim();
+}
+
+function commandCodeModel(): string {
+  return process.env.COMMAND_CODE_MODEL?.trim()
+    || process.env.COMMANDCODE_MODEL?.trim()
+    || COMMAND_CODE_DEFAULT_MODEL;
+}
+
 export function llmConfig(): LlmConfig {
-  // A Zen workspace policy budget can return permanent HTTP 429 errors even
-  // when the API key exists. Never let that disable independent providers.
-  // Prefer the configured low-cost providers and retain Zen as a final option.
+  // Command Code is primary and uses the model configured for the deployment.
+  // Only OpenRouter's explicitly free router may follow it; legacy providers
+  // are not appended, so a primary failure can never spend on a paid route.
+  const configuredModel = commandCodeModel();
+  const commandCode: LlmConfig | undefined = commandCodeKey() ? {
+    configured: true, provider: 'command-code', model: configuredModel,
+    models: [configuredModel], baseUrl: 'https://api.commandcode.ai/provider/v1',
+  } : undefined;
+  const openRouter: LlmConfig | undefined = process.env.OPENROUTER_API_KEY?.trim() ? {
+    configured: true, provider: 'openrouter', model: FREE_OPENROUTER_MODEL,
+    models: [FREE_OPENROUTER_MODEL], baseUrl: 'https://openrouter.ai/api/v1',
+  } : undefined;
+  if (commandCode) return { ...commandCode, fallback: openRouter };
+  if (openRouter) return openRouter;
+
+  // Legacy providers are reachable only when neither primary key is set.
   const providers: LlmConfig[] = [];
   if (process.env.GROQ_API_KEY) {
     const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
@@ -32,10 +62,6 @@ export function llmConfig(): LlmConfig {
   if (process.env.GEMINI_API_KEY) {
     const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
     providers.push({ configured: true, provider: 'gemini', model, models: [model], baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
-  }
-  if (process.env.OPENROUTER_API_KEY) {
-    const model = process.env.OPENROUTER_MODEL || 'openai/gpt-oss-120b';
-    providers.push({ configured: true, provider: 'openrouter', model, models: [model], baseUrl: 'https://openrouter.ai/api/v1' });
   }
   if (process.env.OPENCODE_ZEN_API_KEY) {
     const model = process.env.OPENCODE_ZEN_MODEL || 'deepseek-v4.1-flash';
@@ -328,7 +354,17 @@ async function tryModel(
   cb: StreamCallbacks
 ): Promise<TryResult> {
   const url = `${pc.baseUrl}/chat/completions`;
-  const apiKey = pc.provider === 'gemini' ? process.env.GEMINI_API_KEY : pc.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : pc.provider === 'opencode-go' ? process.env.OPENCODE_GO_API_KEY : pc.provider === 'opencode-zen' ? process.env.OPENCODE_ZEN_API_KEY : pc.provider === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
+  const apiKeys: Record<string, string | undefined> = {
+    gemini: process.env.GEMINI_API_KEY,
+    openrouter: process.env.OPENROUTER_API_KEY?.trim(),
+    'command-code': commandCodeKey(),
+    'opencode-go': process.env.OPENCODE_GO_API_KEY,
+    'opencode-zen': process.env.OPENCODE_ZEN_API_KEY,
+    groq: process.env.GROQ_API_KEY,
+    openai: process.env.OPENAI_API_KEY,
+  };
+  const apiKey = apiKeys[pc.provider];
+  if (!apiKey) return { ok: false, error: 'API key missing' };
 
   // Identify application traffic honestly and keep routing/cache affinity stable.
   const extraHeaders: Record<string, string> = {};
@@ -347,7 +383,7 @@ async function tryModel(
           ...(pc.reasoningEffort ? { reasoning_effort: pc.reasoningEffort,
             thinking: { type: 'enabled' }, max_tokens: 4096 } : { temperature: 0.6 }),
         }),
-        signal: cb.signal ?? AbortSignal.timeout(MODEL_TURN_TIMEOUT_MS),
+        signal: boundedSignal(cb.signal, MODEL_TURN_TIMEOUT_MS),
       });
 
       if (res.status === 429 && attempt === 0) {
