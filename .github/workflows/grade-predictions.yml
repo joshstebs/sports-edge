@@ -1,0 +1,47 @@
+name: Grade SportsEdge predictions
+
+# Hits the production /api/evaluate endpoint, which grades every pending
+# prediction and the screener candidate history, then rebuilds the learning
+# context. The endpoint is idempotent (pending rows only), so an extra run
+# is harmless. GitHub cron runs on UTC: 10:00 UTC is 06:00 in Toronto during
+# daylight time and 11:00 UTC is 06:00 during standard time, so one of the
+# two daily runs always lands on the intended 06:00 America/Toronto slot.
+on:
+  schedule:
+    - cron: '0 10,11 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sportsedge-grading
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Wake the service (Render free tier sleeps)
+        run: curl -s --max-time 180 "https://sportsedge-stebs.onrender.com/api/health" || true
+
+      - name: Run prediction evaluation
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "The CRON_SECRET repository secret is not set; add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            body="$(curl -s --max-time 300 -H "Authorization: Bearer $CRON_SECRET" "https://sportsedge-stebs.onrender.com/api/evaluate" || true)"
+            echo "$body"
+            if echo "$body" | grep -q '"ok":true'; then
+              exit 0
+            fi
+            echo "Attempt $attempt did not return ok:true; retrying in 30s."
+            sleep 30
+          done
+          echo "Evaluation did not succeed after 3 attempts."
+          exit 1
