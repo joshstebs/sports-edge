@@ -118,7 +118,7 @@ healthRouter.get('/sources', (_req, res) => {
       provider: cfg.configured ? cfg.provider : null,
       model: cfg.configured ? cfg.model : null,
       baseUrl: cfg.configured ? cfg.baseUrl : null,
-      hint: 'Set OPENROUTER_API_KEY (optionally OPENROUTER_MODEL) or COMMAND_CODE_API_KEY and COMMAND_CODE_MODEL in the server environment.',
+      hint: 'Set COMMAND_CODE_API_KEY or OPENROUTER_API_KEY in the server environment.',
     },
     sources,
     sourcePolicy: {

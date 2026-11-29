@@ -98,15 +98,9 @@ Read next: [integration](docs/analytics/README.md),
 
 ## Model fallback chain
 
-SportsEdge tries configured providers in order: Groq → Gemini → OpenRouter → Command Code → OpenCode Zen. Set the variables in Vercel's server environment for the target deployment or in `server/.env` for local development.
+Set `COMMAND_CODE_API_KEY` and `OPENROUTER_API_KEY` in the server environment. SportsEdge uses Command Code with `deepseek/deepseek-v4.1-flash` first, then OpenRouter with `openrouter/free`. The models are pinned so an older model setting cannot send fallback traffic to a paid model. Command Code also accepts `COMMANDCODE_API_KEY` or `CMD_API_KEY`. Legacy providers apply only when neither key is configured.
 
-| Provider | Key variable | Model variable |
-| --- | --- | --- |
-| OpenRouter | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` (defaults to `openai/gpt-oss-120b`) |
-| Command Code | `COMMAND_CODE_API_KEY` | `COMMAND_CODE_MODEL` (required) |
-
-Select a model available to the provider account that supports streaming Chat Completions and function calling. Command Code also accepts `COMMANDCODE_API_KEY` or `CMD_API_KEY` and the model alias `COMMANDCODE_MODEL`. Redeploy after changing Vercel environment variables. `/api/health` checks configuration. A provider request verifies authentication and model access, and an authenticated chat request against a live slate verifies the full picks path.
-
+`/api/health` reports the configured primary provider. An authenticated chat request and provider responses are needed to verify live picks and model access.
 
 ## Authentication
 
