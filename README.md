@@ -97,9 +97,16 @@ Read next: [integration](docs/analytics/README.md),
 [per-app plan](docs/analytics/integration-plan.md).
 
 ## Model fallback chain
-The chat brain rotates through models when one is unavailable (Gemini free-tier quotas are per-model):
-`gemini-3.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` → (if `OPENAI_API_KEY` set) `gpt-4o-mini`.
-Set `GEMINI_MODEL`/`OPENAI_MODEL` in `server/.env` to override the primary. Also registered as a Windows user environment variable (`GEMINI_API_KEY`) — the server reads the env var first, then `server/.env`.
+
+SportsEdge tries configured providers in order: Groq → Gemini → OpenRouter → Command Code → OpenCode Zen. Set the variables in Vercel's server environment for the target deployment or in `server/.env` for local development.
+
+| Provider | Key variable | Model variable |
+| --- | --- | --- |
+| OpenRouter | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` (defaults to `openai/gpt-oss-120b`) |
+| Command Code | `COMMAND_CODE_API_KEY` | `COMMAND_CODE_MODEL` (required) |
+
+Select a model available to the provider account that supports streaming Chat Completions and function calling. Command Code also accepts `COMMANDCODE_API_KEY` or `CMD_API_KEY` and the model alias `COMMANDCODE_MODEL`. Redeploy after changing Vercel environment variables. `/api/health` checks configuration. A provider request verifies authentication and model access, and an authenticated chat request against a live slate verifies the full picks path.
+
 
 ## Authentication
 
