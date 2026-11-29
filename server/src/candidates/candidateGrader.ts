@@ -2,6 +2,7 @@ import * as mlb from '../providers/mlbStatsApi.js';
 import * as espn from '../providers/espn.js';
 import { espnObservation, mlbObservation, type ModelSport } from '../models/playerPropModel.js';
 import { loadCandidateHistory, updateCandidateOutcomes, type CandidateHistoryRecord } from './candidateHistory.js';
+import { findGamelogEntry } from '../lib/evaluator.js';
 
 const ESPN_MAP: Record<Exclude<ModelSport, 'mlb'>, espn.EspnSport> = {
   nba: 'basketball/nba', nfl: 'football/nfl', nhl: 'hockey/nhl',
@@ -31,9 +32,7 @@ async function gradeEspn(row: CandidateHistoryRecord, sport: Exclude<ModelSport,
   if (!playerId) return null;
   const log = await espn.getGamelog(playerId, ESPN_MAP[sport], 30);
   if (!log.available || !Array.isArray(log.games)) return null;
-  const game = log.games.find(entry => row.eventId != null
-    ? String(entry.gameId) === String(row.eventId)
-    : String(entry.gameDate ?? '').slice(0, 10) === row.eventDate);
+  const game = findGamelogEntry(log.games, row.eventId, row.eventDate);
   if (!game || (row.price && !game.result && !game.score)) return null;
   return espnObservation(sport, row.market, game.stats ?? {});
 }

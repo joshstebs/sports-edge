@@ -309,12 +309,31 @@ async function evaluateEspnLeg(
   }
   const log = await espn.getGamelog(playerId, ESPN_SPORTS[sport], 20);
   if (!log.available || !Array.isArray(log.games)) throw new Error(log.reason ?? 'official ESPN gamelog unavailable');
-  const wantedEvent = eventId == null ? null : String(eventId);
-  const game = log.games.find((entry) => wantedEvent ? entry.gameId === wantedEvent : entry.gameDate.slice(0, 10) === gameDate);
+  const game = findGamelogEntry(log.games, eventId, gameDate);
   if (!game) {
     return { outcome: 'ungraded', actual: null, note: `no official ${sport} player gamelog entry found for ${gameDate}; DNP/void cannot be assumed` };
   }
   return evaluateEspnLegFromStats(leg, sport, game.stats);
+}
+
+/**
+ * Locate a player's gamelog row for one prediction leg. Stored event IDs are
+ * provider-specific (a SportsGameOdds or Odds API ID is not an ESPN game ID),
+ * so an ID miss must fall back to the game's date, the same resolution the
+ * moneyline path already uses. Without the fallback, any leg carrying a
+ * non-ESPN event ID retried until expiry and landed in needs_review ungraded.
+ */
+export function findGamelogEntry<T extends { gameId?: unknown; gameDate?: unknown }>(
+  games: T[],
+  eventId: string | number | null | undefined,
+  gameDate: string,
+): T | null {
+  const wanted = eventId == null ? '' : String(eventId);
+  if (wanted) {
+    const byId = games.find((entry) => String(entry.gameId ?? '') === wanted);
+    if (byId) return byId;
+  }
+  return games.find((entry) => String(entry.gameDate ?? '').slice(0, 10) === gameDate) ?? null;
 }
 
 export function evaluateEspnLegFromStats(

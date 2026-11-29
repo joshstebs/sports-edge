@@ -117,3 +117,15 @@ test('official ESPN stat rows grade supported NFL, NBA and NHL markets determini
     'ungraded',
   );
 });
+
+test('gamelog lookup falls back to the game date when the stored event ID is not an ESPN ID', async () => {
+  const { findGamelogEntry } = await import('../src/lib/evaluator.js');
+  const games = [
+    { gameId: '401892824', gameDate: '2026-11-29T19:00:00Z' },
+    { gameId: '401892825', gameDate: '2026-11-30T00:30:00Z' },
+  ];
+  assert.equal(findGamelogEntry(games, '401892824', '2026-11-29')?.gameId, '401892824');
+  assert.equal(findGamelogEntry(games, 'sgo-event-xyz', '2026-11-29')?.gameId, '401892824');
+  assert.equal(findGamelogEntry(games, null, '2026-11-30')?.gameId, '401892825');
+  assert.equal(findGamelogEntry(games, 'sgo-event-xyz', '2026-12-01'), null);
+});

@@ -40,12 +40,12 @@ evaluationRouter.get('/evaluate', async (req, res) => {
     const requestedAt = new Date().toISOString();
     console.info('[prediction-evaluation] starting', { requestedAt, storage: storageStatus() });
     if (!evaluationInFlight) evaluationInFlight = runPredictionEvaluation({
-      maxPredictions: 25,
-      maxLegs: 60,
-      timeBudgetMs: 38_000,
+      maxPredictions: 40,
+      maxLegs: 120,
+      timeBudgetMs: 45_000,
     }).finally(() => { evaluationInFlight = null; });
     const result = await evaluationInFlight;
-    const candidateHistory = await gradePendingCandidateHistory({ limit: 40, timeBudgetMs: 14_000 }).catch((error) => ({
+    const candidateHistory = await gradePendingCandidateHistory({ limit: 50, timeBudgetMs: 18_000 }).catch((error) => ({
       processed: 0,
       graded: 0,
       pending: -1,
