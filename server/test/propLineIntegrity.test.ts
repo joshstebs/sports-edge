@@ -43,3 +43,11 @@ test('a one-sided sportsbook offer selects the priced side', () => {
   });
   assert.equal(result.chosen?.side, 'over');
 });
+
+test('NHL points labels resolve to hockeyPoints while NBA points stay points', () => {
+  assert.equal(canonicalPropMarket('player_points', 'nhl'), 'hockeyPoints');
+  assert.equal(canonicalPropMarket('points', 'nhl'), 'hockeyPoints');
+  assert.equal(canonicalPropMarket('player_points', 'nba'), 'points');
+  assert.equal(isPlausiblePropLine('nhl', 'player_points', 0.5), true);
+  assert.equal(isPlausiblePropLine('nhl', 'player_points', 1.5), true);
+});

@@ -76,6 +76,14 @@ function compact(value: unknown): string {
 }
 
 export function canonicalPropMarket(value: unknown, sport?: string): string | null {
+  // NHL books label goals+assists as "points" (SharpAPI player_points, SGO
+  // points). The global alias maps playerpoints to the NBA stat, which has no
+  // NHL bounds entry, so every NHL points row was silently dropped. Resolve
+  // the label per-sport before the global alias.
+  if (String(sport ?? '').toLowerCase() === 'nhl') {
+    const key = compact(value);
+    if (key === 'playerpoints' || key === 'points') return 'hockeyPoints';
+  }
   const market = ALIASES[compact(value)];
   if (!market) return null;
   if (!sport) return market;

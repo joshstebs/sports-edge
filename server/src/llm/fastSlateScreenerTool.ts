@@ -893,10 +893,19 @@ const handler = async (args: any): Promise<ToolOutcome> => {
     const formSide: 'over' | 'under' = liveLine != null ? finalModel.side : model.side;
     const baseForm = makeResearchForm(formSide);
     const sideOdds = finalModel.side === 'under' ? (live?.under ?? null) : (live?.over ?? null);
+    // The final recommendation gate (filterParlayQuality) only treats a leg
+    // as a core recommendation at >=58% confidence; between the 54% screen
+    // floor and 58% it is blocked as below the quality threshold. Labelling
+    // such a candidate "verified" here made the slate funnel report verified
+    // picks the answer then (correctly) refused to show (live 2026-11-29:
+    // NFL funnel said 1 verified, answer showed 0). Use the same core floor
+    // for the verified label; priced candidates below it stay visible as
+    // research with the real line as their threshold.
+    const CORE_RECOMMENDATION_FLOOR = 0.58;
     const verified = liveLine != null
       && sideOdds != null
       && finalModel.grade !== 'D'
-      && decisionProbability >= minConfidence
+      && decisionProbability >= Math.max(minConfidence, CORE_RECOMMENDATION_FLOOR)
       && decisionEdge != null
       && decisionEdge > 0
       && hasCurrentMarketLine({
@@ -954,7 +963,11 @@ const handler = async (args: any): Promise<ToolOutcome> => {
       direction: displayedSide,
       historicalThreshold: researchOnly ? thresholdBase : null,
       historicalThresholdSource: researchOnly
-        ? (liveLine != null ? 'current market line (edge not verified)' : 'sample-derived model benchmark rounded to a conventional half-point (not a sportsbook line)')
+        ? (liveLine != null
+          ? (decisionEdge != null && decisionEdge > 0
+            ? 'current market line (positive modeled edge, below the 58% recommendation threshold)'
+            : 'current market line (edge not verified)')
+          : 'sample-derived model benchmark rounded to a conventional half-point (not a sportsbook line)')
         : null,
       marketProbability: researchOnly || liveLine == null ? null : decisionProbability,
       marketLine: researchOnly ? null : (live?.line ?? null),
