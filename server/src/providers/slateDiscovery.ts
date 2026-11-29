@@ -483,7 +483,14 @@ export async function getConsensusSlatePrices(
     }
   };
   try {
-    const result = await sgo.getSgoSlateEvents(sport, 12);
+    // SGO gets its own deadline inside the screener's price budget: a slow
+    // slate download must not starve the fallbacks that already resolved.
+    let sgoTimer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      sgo.getSgoSlateEvents(sport, 12),
+      new Promise<null>((resolve) => { sgoTimer = setTimeout(() => resolve(null), 10_000); }),
+    ]).finally(() => { if (sgoTimer) clearTimeout(sgoTimer); });
+    if (!result) throw new Error('SGO slate lookup exceeded the 10s consensus deadline');
     if (result.available && Array.isArray(result.events)) {
       const grouped = new Map<string, Map<number, SharpPrice>>();
       for (const event of result.events) {

@@ -87,9 +87,12 @@ async function fetchEvents(leagueID: string, oddsOnly = true, cursor?: string): 
   for (const credential of credentials) {
     let res: Response;
     try {
+      // A full-slate events payload is several MB and routinely takes over
+      // 5s to download; the old 5s abort silently zeroed the whole slate
+      // feed (treated as a network failure, zero events returned).
       res = await fetch(url, {
         headers: { 'x-api-key': credential, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36' },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(12000),
       });
     } catch (e) {
       // DNS/socket/timeout failures must fail over to the next key like 401/403/429
