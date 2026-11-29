@@ -28,7 +28,7 @@ test('authenticated chat produces verified NFL picks with broken or absent AI cr
   globalThis.fetch = (async (input: any, options?: any) => {
     const url = String(input);
     if (url.startsWith('http://127.0.0.1:')) return originalFetch(input, options);
-    if (/groq|generativelanguage/.test(url)) {
+    if (/groq|generativelanguage|commandcode|openrouter\.ai/.test(url)) {
       aiCalls++;
       return Response.json({ error: { message: 'Invalid API Key' } }, { status: 401 });
     }
@@ -87,6 +87,31 @@ test('authenticated chat produces verified NFL picks with broken or absent AI cr
       assert.ok(logEvent, 'Selected priced games should have a prediction-history result');
       assert.ok(JSON.parse(logEvent[1]).stored > 0, 'Verified fixture selections should still be recorded');
     }
+
+    // Command Code is primary and OpenRouter's free router is the fallback.
+    // Both fixture keys are invalid on purpose: deterministic pick generation
+    // must not need either provider, and the paid OPENROUTER_MODEL must be
+    // ignored rather than becoming a fallback route.
+    delete process.env.GROQ_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    process.env.COMMAND_CODE_API_KEY = 'invalid-fixture-key';
+    process.env.COMMAND_CODE_MODEL = 'deepseek/deepseek-v4.1-flash';
+    process.env.OPENROUTER_API_KEY = 'invalid-fixture-key';
+    process.env.OPENROUTER_MODEL = 'openai/gpt-oss-120b';
+    const commandCodeChat = await fetch(base + '/api/chat', {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ sport: 'NFL', messages: [{ role: 'user', content: 'Give me 5 picks for NFL 2026-10-04' }] }),
+    });
+    assert.equal(commandCodeChat.status, 200);
+    const commandCodeStream = await commandCodeChat.text();
+    assert.doesNotMatch(commandCodeStream, /event: error|Invalid API Key|No LLM provider configured/);
+    const commandCodeBlock = /event: sgp\ndata: (.*)/.exec(commandCodeStream);
+    assert.ok(commandCodeBlock, commandCodeStream);
+    const commandCodeLegs = JSON.parse(commandCodeBlock[1]).legs;
+    assert.equal(commandCodeLegs.length, 5);
+    assert.ok(commandCodeLegs.every((leg: any) => leg.line_verified === true && leg.sport === 'NFL'));
+    assert.match(commandCodeStream, /deterministic-live-data/);
+
     assert.equal(aiCalls, 0);
     withPlayerHistory = true;
     const { FAST_SLATE_SCREENER_TOOL } = await import('../src/llm/fastSlateScreenerTool.js');

@@ -20,24 +20,40 @@ export interface LlmConfig {
   fallback?: LlmConfig;
 }
 
+const COMMAND_CODE_DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash';
+// Pinned so a stale paid OPENROUTER_MODEL on the deployment cannot turn the
+// fallback into an unexpected charge.
+const FREE_OPENROUTER_MODEL = 'openrouter/free';
+
 function commandCodeKey(): string | undefined {
   return process.env.COMMAND_CODE_API_KEY?.trim()
     || process.env.COMMANDCODE_API_KEY?.trim()
     || process.env.CMD_API_KEY?.trim();
 }
 
+function commandCodeModel(): string {
+  return process.env.COMMAND_CODE_MODEL?.trim()
+    || process.env.COMMANDCODE_MODEL?.trim()
+    || COMMAND_CODE_DEFAULT_MODEL;
+}
+
 export function llmConfig(): LlmConfig {
+  // Command Code is primary and uses the model configured for the deployment.
+  // Only OpenRouter's explicitly free router may follow it; legacy providers
+  // are not appended, so a primary failure can never spend on a paid route.
+  const configuredModel = commandCodeModel();
   const commandCode: LlmConfig | undefined = commandCodeKey() ? {
-    configured: true, provider: 'command-code', model: 'deepseek/deepseek-v4.1-flash',
-    models: ['deepseek/deepseek-v4.1-flash'], baseUrl: 'https://api.commandcode.ai/provider/v1',
+    configured: true, provider: 'command-code', model: configuredModel,
+    models: [configuredModel], baseUrl: 'https://api.commandcode.ai/provider/v1',
   } : undefined;
   const openRouter: LlmConfig | undefined = process.env.OPENROUTER_API_KEY?.trim() ? {
-    configured: true, provider: 'openrouter', model: 'openrouter/free',
-    models: ['openrouter/free'], baseUrl: 'https://openrouter.ai/api/v1',
+    configured: true, provider: 'openrouter', model: FREE_OPENROUTER_MODEL,
+    models: [FREE_OPENROUTER_MODEL], baseUrl: 'https://openrouter.ai/api/v1',
   } : undefined;
   if (commandCode) return { ...commandCode, fallback: openRouter };
   if (openRouter) return openRouter;
 
+  // Legacy providers are reachable only when neither primary key is set.
   const providers: LlmConfig[] = [];
   if (process.env.GROQ_API_KEY) {
     const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
@@ -338,7 +354,7 @@ async function tryModel(
   cb: StreamCallbacks
 ): Promise<TryResult> {
   const url = `${pc.baseUrl}/chat/completions`;
-  const apiKey = {
+  const apiKeys: Record<string, string | undefined> = {
     gemini: process.env.GEMINI_API_KEY,
     openrouter: process.env.OPENROUTER_API_KEY?.trim(),
     'command-code': commandCodeKey(),
@@ -346,7 +362,8 @@ async function tryModel(
     'opencode-zen': process.env.OPENCODE_ZEN_API_KEY,
     groq: process.env.GROQ_API_KEY,
     openai: process.env.OPENAI_API_KEY,
-  }[pc.provider];
+  };
+  const apiKey = apiKeys[pc.provider];
   if (!apiKey) return { ok: false, error: 'API key missing' };
 
   // Identify application traffic honestly and keep routing/cache affinity stable.

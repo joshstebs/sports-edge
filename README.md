@@ -98,7 +98,7 @@ Read next: [integration](docs/analytics/README.md),
 
 ## Model fallback chain
 
-Set `COMMAND_CODE_API_KEY` and `OPENROUTER_API_KEY` in the server environment. SportsEdge uses Command Code with `deepseek/deepseek-v4.1-flash` first, then OpenRouter with `openrouter/free`. The models are pinned so an older model setting cannot send fallback traffic to a paid model. Command Code also accepts `COMMANDCODE_API_KEY` or `CMD_API_KEY`. Legacy providers apply only when neither key is configured.
+Set `COMMAND_CODE_API_KEY` (aliases: `COMMANDCODE_API_KEY`, `CMD_API_KEY`) as the primary provider. The model comes from `COMMAND_CODE_MODEL`/`COMMANDCODE_MODEL` and defaults to `deepseek/deepseek-v4.1-flash`. The only fallback is OpenRouter's free router, pinned to `openrouter/free`; `OPENROUTER_MODEL` is ignored on that path so a stale paid slug cannot produce an unexpected charge. Legacy providers apply only when neither primary key is configured. LLM routing is separate from the shared data-engine account quota (`server/src/lib/dataEngine/quotaAccount.ts`); adding a provider neither creates nor bypasses that budget.
 
 `/api/health` reports the configured primary provider. An authenticated chat request and provider responses are needed to verify live picks and model access.
 
