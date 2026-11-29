@@ -121,7 +121,7 @@ export async function getSharpGameOdds(
   const marketsForSport: Record<string, string[]> = {
     mlb: ['player_home_runs', 'player_hits', 'player_total_bases', 'player_strikeouts'],
     nba: ['player_points', 'player_rebounds', 'player_assists', 'player_threes'],
-    nfl: ['player_pass_yards', 'player_reception_yards'],
+    nfl: ['player_passing_yards', 'player_receiving_yards'],
     nhl: ['player_goals', 'player_shots_on_goal', 'player_saves'],
   };
   const markets = marketsForSport[sportKey] ?? [];
