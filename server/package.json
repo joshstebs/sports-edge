@@ -14,7 +14,8 @@
     "auth:generate": "tsx scripts/generate-auth-users.ts",
     "test:auth": "node --import tsx --test test/auth.test.ts",
     "test:evaluator": "node --import tsx scripts/evaluator.test.ts",
-    "test": "node --import tsx --test test/*.test.ts scripts/*.test.ts"
+    "test": "node --import tsx --test test/*.test.ts scripts/*.test.ts",
+    "test:quota-e2e": "node --import tsx --test test/dataEngine.quotaE2e.e2e.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

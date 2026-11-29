@@ -1,0 +1,45 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "sportsedge-quota-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-28",
+
+  // Staging is a SEPARATE Worker with its own Durable Object namespace, so its
+  // storage never touches production. Reachable on workers.dev for acceptance
+  // runs; production turns this off (see quota/wrangler.jsonc).
+  "workers_dev": true,
+  "preview_urls": false,
+
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+
+  "durable_objects": {
+    "bindings": [{ "name": "QUOTA", "class_name": "QuotaAccount" }]
+  },
+
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QuotaAccount"] }],
+
+  "vars": {
+    "QUOTA_MAX_REPLAY_SKEW_SECONDS": "60",
+
+    // Staging holds synthetic accounts only, and acceptance runs must start from
+    // a known state. Seeding is therefore enabled here AND restricted by prefix,
+    // so it can never write to a real provider account even if one is added to
+    // this file by mistake. No test var is set in quota/wrangler.jsonc.
+    "QUOTA_TEST_SEED": "true",
+    "QUOTA_TEST_SEED_PREFIX": "synthetic-",
+
+    // Deliberately does NOT contain "the-odds-api": a staging deployment cannot
+    // reserve against the real budget at all — the object answers
+    // 503 limits_not_configured. `synthetic-odds-*` mirror the real account's
+    // numbers so acceptance exercises the production shape.
+    "QUOTA_ACCOUNT_LIMITS": "{\"synthetic-odds-primary\":{\"dailyRequests\":200,\"dailyCredits\":200,\"creditsPerRequest\":1,\"reserveCredits\":50},\"synthetic-odds-secondary\":{\"dailyRequests\":200,\"dailyCredits\":200,\"creditsPerRequest\":1,\"reserveCredits\":50},\"synthetic-shared\":{\"dailyRequests\":3,\"dailyCredits\":3,\"creditsPerRequest\":1},\"synthetic-tiny\":{\"dailyRequests\":3,\"dailyCredits\":3,\"creditsPerRequest\":1},\"synthetic-floor\":{\"dailyRequests\":null,\"dailyCredits\":2,\"creditsPerRequest\":2},\"synthetic-corrupt\":{\"dailyRequests\":5,\"dailyCredits\":5,\"creditsPerRequest\":1}}"
+  }
+
+  // QUOTA_SHARED_SECRET is a Worker secret for this environment too:
+  //   wrangler secret put QUOTA_SHARED_SECRET --config quota/wrangler.staging.jsonc
+  // Use a different value from production; staging must be worthless to an
+  // attacker who can read the acceptance logs.
+}

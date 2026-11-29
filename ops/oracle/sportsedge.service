@@ -1,0 +1,57 @@
+; SportsEdge Express API — architecture B fallback.
+;
+; Install:
+;   sudo cp ops/oracle/sportsedge.service /etc/systemd/system/sportsedge.service
+;   sudo systemctl daemon-reload && sudo systemctl enable --now sportsedge
+;
+; The limits below exist so SportsEdge can never starve ApexVoice or the other
+; sports apps on the same instance. Raise them only after looking at real usage
+; (see docs/platform/oracle-express-fallback.md §1).
+
+[Unit]
+Description=SportsEdge Express API
+Documentation=file:///srv/sportsedge/current/docs/platform/oracle-express-fallback.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sportsedge
+Group=sportsedge
+WorkingDirectory=/srv/sportsedge/current/server
+EnvironmentFile=/srv/sportsedge/shared/sportsedge.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /srv/sportsedge/current/server/dist/server.js
+
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# Resource limits — the whole point of this unit file.
+MemoryHigh=800M
+MemoryMax=1G
+CPUQuota=150%
+TasksMax=256
+IOWeight=50
+
+# Hardening. The app may write only the shared directory; code stays read-only.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/srv/sportsedge/shared
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sportsedge
+
+[Install]
+WantedBy=multi-user.target

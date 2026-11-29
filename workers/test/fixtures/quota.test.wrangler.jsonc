@@ -1,0 +1,22 @@
+{
+  // Test-only configuration. It exists because the authoritative limits and the
+  // corruption-recovery controls must be set as Worker vars, and they must never
+  // appear in the production config. Everything else mirrors quota/wrangler.jsonc.
+  "name": "sportsedge-quota-test",
+  "main": "../../quota/src/index.ts",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": true,
+  "preview_urls": false,
+
+  "durable_objects": {
+    "bindings": [{ "name": "QUOTA", "class_name": "QuotaAccount" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QuotaAccount"] }],
+
+  "vars": {
+    "QUOTA_MAX_REPLAY_SKEW_SECONDS": "60",
+    "QUOTA_TEST_DAY_OVERRIDE": "true",
+    "QUOTA_TEST_SEED": "true",
+    "QUOTA_ACCOUNT_LIMITS": "{\"auth-a\":{\"dailyRequests\":5,\"dailyCredits\":5,\"creditsPerRequest\":1},\"unit-a\":{\"dailyRequests\":5,\"dailyCredits\":5,\"creditsPerRequest\":1},\"unit-race\":{\"dailyRequests\":null,\"dailyCredits\":1,\"creditsPerRequest\":1},\"unit-b\":{\"dailyRequests\":2,\"dailyCredits\":2,\"creditsPerRequest\":1},\"unit-day\":{\"dailyRequests\":5,\"dailyCredits\":5,\"creditsPerRequest\":1},\"unit-bad\":{\"dailyRequests\":5,\"dailyCredits\":5,\"creditsPerRequest\":1},\"unit-persist\":{\"dailyRequests\":9,\"dailyCredits\":9,\"creditsPerRequest\":1},\"unit-authz\":{\"dailyRequests\":2,\"dailyCredits\":2,\"creditsPerRequest\":1},\"unit-floor\":{\"dailyRequests\":null,\"dailyCredits\":1,\"creditsPerRequest\":1},\"unit-replay\":{\"dailyRequests\":5,\"dailyCredits\":5,\"creditsPerRequest\":1},\"unit-corrupt\":{\"dailyRequests\":5,\"dailyCredits\":5,\"creditsPerRequest\":1},\"unit-shared\":{\"dailyRequests\":3,\"dailyCredits\":3,\"creditsPerRequest\":1}}"
+  }
+}

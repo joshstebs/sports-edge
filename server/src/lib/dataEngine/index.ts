@@ -21,6 +21,7 @@ import {
   type QuotaUsage,
 } from './rateLimit.js';
 import { resolveQuotaAccount } from './quotaAccount.js';
+import { resolveQuotaStore } from './quotaHttp.js';
 import { EmptyResponseBreaker } from './emptyBreaker.js';
 import {
   ProviderClient,
@@ -237,6 +238,10 @@ export const THE_ODDS_API_ACCOUNT_LIMITS: QuotaLimits = {
  */
 export function buildEnvironmentProviders(env: Record<string, string | undefined> = process.env): EngineProvider[] {
   const apiKey = env.THE_ODDS_API_KEY ?? env.ODDS_API_KEY ?? null;
+  // Durable, account-wide quota when configured. In a shared environment this
+  // resolves to a refusing store rather than an in-process counter, so the
+  // budget is never "enforced" separately by every instance.
+  const quotaStore = resolveQuotaStore(env, { accountId: THE_ODDS_API_ACCOUNT_ID }).store;
   return DEFAULT_ODDS_LEAGUES.map((league) => {
     const adapter = createTheOddsApiAdapter({ league, apiKey });
     return {
@@ -251,6 +256,7 @@ export function buildEnvironmentProviders(env: Record<string, string | undefined
       // the real spend by the number of leagues.
       quota: THE_ODDS_API_ACCOUNT_LIMITS,
       quotaAccount: { accountId: THE_ODDS_API_ACCOUNT_ID },
+      ...(quotaStore ? { quotaStore } : {}),
       lease: league,
       requestRate: { capacity: 10, refillPerSecond: 0.5 },
     } satisfies EngineProvider;
