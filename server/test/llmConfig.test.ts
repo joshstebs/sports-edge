@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { llmConfig } from '../src/llm/chatClient.js';
+import { llmConfig, streamChatOnce } from '../src/llm/chatClient.js';
 
 const KEY_NAMES = [
   'OPENROUTER_API_KEY',
@@ -63,4 +63,45 @@ test('provider fallback uses only actually configured credentials', () => {
   withKeys(['GEMINI_API_KEY'], () => assert.equal(llmConfig().provider, 'gemini'));
   withKeys(['OPENROUTER_API_KEY'], () => assert.equal(llmConfig().provider, 'openrouter'));
   withKeys(['OPENAI_API_KEY', 'OPENCODE_GO_API_KEY'], () => assert.equal(llmConfig().configured, false));
+});
+
+
+test('chat uses configured model slugs and falls back from OpenRouter to Command Code', async (t) => {
+  const settings: Record<string, string | undefined> = {
+    GROQ_API_KEY: undefined,
+    GEMINI_API_KEY: undefined,
+    OPENROUTER_API_KEY: 'router-test',
+    OPENROUTER_MODEL: 'provider/router-model',
+    COMMAND_CODE_API_KEY: undefined,
+    COMMANDCODE_API_KEY: 'command-test',
+    COMMAND_CODE_MODEL: undefined,
+    COMMANDCODE_MODEL: 'provider/command-model',
+  };
+  const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(settings)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const requests: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    requests.push([url, new Headers(options.headers).get('Authorization'), body.model, body.stream, body.tools]);
+    if (url.startsWith('https://openrouter.ai/')) return new Response('', { status: 401 });
+    return new Response('data: {"choices":[{"delta":{"content":"pong"}}]}\n\ndata: [DONE]\n\n');
+  });
+
+  const tools = [{ type: 'function' as const, function: { name: 'get_odds', description: 'Get posted odds', parameters: {} } }];
+  const result = await streamChatOnce(llmConfig(), [{ role: 'user', content: 'ping' }], tools);
+  assert.equal(result.content, 'pong');
+  assert.equal(result.modelUsed, 'provider/command-model');
+  assert.deepEqual(requests, [
+    ['https://openrouter.ai/api/v1/chat/completions', 'Bearer router-test', 'provider/router-model', true, tools],
+    ['https://api.commandcode.ai/provider/v1/chat/completions', 'Bearer command-test', 'provider/command-model', true, tools],
+  ]);
 });

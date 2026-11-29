@@ -19,6 +19,12 @@ export interface LlmConfig {
   fallback?: LlmConfig;
 }
 
+function commandCodeKey(): string | undefined {
+  return process.env.COMMAND_CODE_API_KEY?.trim()
+    || process.env.COMMANDCODE_API_KEY?.trim()
+    || process.env.CMD_API_KEY?.trim();
+}
+
 export function llmConfig(): LlmConfig {
   // A Zen workspace policy budget can return permanent HTTP 429 errors even
   // when the API key exists. Never let that disable independent providers.
@@ -32,9 +38,14 @@ export function llmConfig(): LlmConfig {
     const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
     providers.push({ configured: true, provider: 'gemini', model, models: [model], baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
   }
-  if (process.env.OPENROUTER_API_KEY) {
-    const model = process.env.OPENROUTER_MODEL || 'openai/gpt-oss-120b';
+  if (process.env.OPENROUTER_API_KEY?.trim()) {
+    const model = process.env.OPENROUTER_MODEL?.trim() || 'openai/gpt-oss-120b';
     providers.push({ configured: true, provider: 'openrouter', model, models: [model], baseUrl: 'https://openrouter.ai/api/v1' });
+  }
+  const commandCodeModel = process.env.COMMAND_CODE_MODEL?.trim() || process.env.COMMANDCODE_MODEL?.trim();
+  if (commandCodeKey() && commandCodeModel) {
+    providers.push({ configured: true, provider: 'command-code', model: commandCodeModel,
+      models: [commandCodeModel], baseUrl: 'https://api.commandcode.ai/provider/v1' });
   }
   if (process.env.OPENCODE_ZEN_API_KEY) {
     const model = process.env.OPENCODE_ZEN_MODEL || 'deepseek-v4.1-flash';
@@ -327,7 +338,16 @@ async function tryModel(
   cb: StreamCallbacks
 ): Promise<TryResult> {
   const url = `${pc.baseUrl}/chat/completions`;
-  const apiKey = pc.provider === 'gemini' ? process.env.GEMINI_API_KEY : pc.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : pc.provider === 'opencode-go' ? process.env.OPENCODE_GO_API_KEY : pc.provider === 'opencode-zen' ? process.env.OPENCODE_ZEN_API_KEY : pc.provider === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
+  const apiKey = {
+    gemini: process.env.GEMINI_API_KEY,
+    openrouter: process.env.OPENROUTER_API_KEY?.trim(),
+    'command-code': commandCodeKey(),
+    'opencode-go': process.env.OPENCODE_GO_API_KEY,
+    'opencode-zen': process.env.OPENCODE_ZEN_API_KEY,
+    groq: process.env.GROQ_API_KEY,
+    openai: process.env.OPENAI_API_KEY,
+  }[pc.provider];
+  if (!apiKey) return { ok: false, error: 'API key missing' };
 
   // Identify application traffic honestly and keep routing/cache affinity stable.
   const extraHeaders: Record<string, string> = {};
@@ -346,7 +366,7 @@ async function tryModel(
           ...(pc.reasoningEffort ? { reasoning_effort: pc.reasoningEffort,
             thinking: { type: 'enabled' }, max_tokens: 4096 } : { temperature: 0.6 }),
         }),
-        signal: cb.signal ?? AbortSignal.timeout(MODEL_TURN_TIMEOUT_MS),
+        signal: boundedSignal(cb.signal, MODEL_TURN_TIMEOUT_MS),
       });
 
       if (res.status === 429 && attempt === 0) {
