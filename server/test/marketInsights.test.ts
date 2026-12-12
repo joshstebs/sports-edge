@@ -84,6 +84,8 @@ test('CLV is calculated only from an actual stored closing price', () => {
       implied_odds: +110,
       outcome: 'won',
       closing_odds: -110,
+      closing_odds_source: 'verified book',
+      closing_odds_at: '2026-08-19T23:20:00Z',
     } as any],
   });
   const withoutClose = prediction({
@@ -91,10 +93,15 @@ test('CLV is calculated only from an actual stored closing price', () => {
     status: 'evaluated',
     legs: [{ leg_name: 'No close', target_line: '2.5', model_probability: 0.62, implied_odds: -105, outcome: 'lost' }],
   });
-  const insights = buildMarketInsights([withClose, withoutClose], new Date('2026-08-19T14:00:00Z'));
-  assert.equal(insights.clv.eligiblePriced, 2);
+  const unverified = prediction({
+    prediction_id: 'p3', status: 'evaluated',
+    legs: [{ leg_name: 'Unverified close', target_line: '1.5', model_probability: 0.64,
+      implied_odds: +110, outcome: 'won', closing_odds: -200 } as any],
+  });
+  const insights = buildMarketInsights([withClose, withoutClose, unverified], new Date('2026-08-19T14:00:00Z'));
+  assert.equal(insights.clv.eligiblePriced, 3);
   assert.equal(insights.clv.tracked, 1);
-  assert.equal(insights.clv.coveragePct, 50);
+  assert.equal(insights.clv.coveragePct, 33.3);
   assert.equal(insights.clv.positiveClv, 1);
   assert.ok((insights.clv.averagePriceEdgePct ?? 0) > 0);
 });

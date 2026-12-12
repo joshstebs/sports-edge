@@ -34,6 +34,13 @@ export interface PredictionLeg {
   game_odds?: string | null;
   /** Availability-gate note persisted at logging time ("lineup not yet confirmed…"). */
   gate_note?: string | null;
+  closing_odds?: number;
+  closing_implied?: number;
+  closing_odds_source?: string;
+  closing_odds_at?: string;
+  clv_percent?: number | null;
+  beat_closing?: boolean | null;
+  clv_captured_at?: string;
   outcome?: LegOutcome | null;
   actual?: number | null;
   evaluation_note?: string | null;
@@ -50,7 +57,10 @@ export interface Prediction {
   bet_type: string;
   legs: PredictionLeg[];
   recommended_units?: string | null;
+  /** Slate date only (YYYY-MM-DD); never treat this as an exact start time. */
   gameDate?: string | null;
+  /** Exact event start instant when a provider supplied one. */
+  gameStartTime?: string | null;
   gamePk?: number | null;
   event_id?: string | number | null;
   status: 'pending' | 'evaluated' | 'needs_review';
@@ -61,6 +71,53 @@ export interface Prediction {
 }
 
 interface StoreFile { predictions: Prediction[] }
+
+export interface ClosingSnapshotPatch {
+  legIndex: number;
+  closing_odds: number;
+  closing_implied: number;
+  closing_odds_source: string;
+  closing_odds_at: string;
+  clv_percent: number | null;
+  beat_closing: boolean | null;
+  clv_captured_at: string;
+}
+
+function mergeClosingIntoPrediction(
+  prediction: Prediction,
+  snapshots: ClosingSnapshotPatch[],
+  gameStartTime?: string | null,
+): boolean {
+  let changed = false;
+  if (gameStartTime && prediction.gameStartTime !== gameStartTime) {
+    prediction.gameStartTime = gameStartTime;
+    changed = true;
+  }
+  for (const snapshot of snapshots) {
+    const leg = prediction.legs[snapshot.legIndex];
+    if (!leg) continue;
+    const incomingAt = Date.parse(snapshot.closing_odds_at);
+    const existingAt = Date.parse(leg.closing_odds_at ?? '');
+    const existingVerified = Number.isFinite(existingAt) &&
+      typeof leg.closing_odds_source === 'string' && leg.closing_odds_source.trim() !== '' &&
+      Number.isSafeInteger(leg.closing_odds) && Math.abs(Number(leg.closing_odds)) >= 100;
+    // Monotonicity is enforced inside the storage mutation, not by a stale
+    // read in the caller: an older/equal quote can never replace a newer
+    // verified snapshot during concurrent capture runs.
+    if (!Number.isFinite(incomingAt) || (existingVerified && incomingAt <= existingAt)) continue;
+    Object.assign(leg, {
+      closing_odds: snapshot.closing_odds,
+      closing_implied: snapshot.closing_implied,
+      closing_odds_source: snapshot.closing_odds_source,
+      closing_odds_at: snapshot.closing_odds_at,
+      clv_percent: snapshot.clv_percent,
+      beat_closing: snapshot.beat_closing,
+      clv_captured_at: snapshot.clv_captured_at,
+    });
+    changed = true;
+  }
+  return changed;
+}
 
 export interface MarketLearning {
   n: number;
@@ -89,6 +146,7 @@ interface StorageAdapter {
   loadPredictions(): Promise<StoreFile>;
   addPrediction(prediction: Prediction): Promise<Prediction>;
   updatePrediction(id: string, patch: Partial<Prediction>): Promise<Prediction | null>;
+  mergeClosingSnapshots(id: string, snapshots: ClosingSnapshotPatch[], gameStartTime?: string | null): Promise<Prediction | null>;
   loadLearning(): Promise<LearningContext | null>;
   saveLearning(context: LearningContext): Promise<void>;
 }
@@ -145,6 +203,17 @@ class FileStorage implements StorageAdapter {
       return prediction;
     });
   }
+  async mergeClosingSnapshots(id: string, snapshots: ClosingSnapshotPatch[], gameStartTime?: string | null): Promise<Prediction | null> {
+    return withLocalPredictionMutation(async () => {
+      const file = await this.loadPredictions();
+      const prediction = file.predictions.find((p) => p.prediction_id === id);
+      if (!prediction) return null;
+      if (mergeClosingIntoPrediction(prediction, snapshots, gameStartTime)) {
+        await atomicWrite(FILE, file);
+      }
+      return prediction;
+    });
+  }
   loadLearning(): Promise<LearningContext | null> { return loadJson<LearningContext | null>(LEARN_FILE, null); }
   saveLearning(context: LearningContext): Promise<void> { return atomicWrite(LEARN_FILE, context); }
 }
@@ -189,6 +258,38 @@ for _, p in ipairs(doc.predictions or {}) do
 end
 return nil`;
 
+const MERGE_CLOSING_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return nil end
+local doc = cjson.decode(raw)
+local snapshots = cjson.decode(ARGV[2])
+local game_start = ARGV[3]
+for _, p in ipairs(doc.predictions or {}) do
+  if p.prediction_id == ARGV[1] then
+    if game_start ~= '' then p.gameStartTime = game_start end
+    for _, snap in ipairs(snapshots) do
+      local leg = p.legs[snap.legIndex + 1]
+      if leg then
+        local incoming = snap.closing_odds_at
+        local existing = leg.closing_odds_at
+        local existing_verified = existing and leg.closing_odds_source and leg.closing_odds_source ~= '' and leg.closing_odds
+        if (not existing_verified) or incoming > existing then
+          leg.closing_odds = snap.closing_odds
+          leg.closing_implied = snap.closing_implied
+          leg.closing_odds_source = snap.closing_odds_source
+          leg.closing_odds_at = snap.closing_odds_at
+          leg.clv_percent = snap.clv_percent
+          leg.beat_closing = snap.beat_closing
+          leg.clv_captured_at = snap.clv_captured_at
+        end
+      end
+    end
+    redis.call('SET', KEYS[1], cjson.encode(doc))
+    return cjson.encode(p)
+  end
+end
+return nil`;
+
 class RedisStorage implements StorageAdapter {
   async loadPredictions(): Promise<StoreFile> {
     const raw = await redisCommand<string | null>(['GET', PREDICTIONS_KEY]);
@@ -203,6 +304,13 @@ class RedisStorage implements StorageAdapter {
   }
   async updatePrediction(id: string, patch: Partial<Prediction>): Promise<Prediction | null> {
     const raw = await redisCommand<string | null>(['EVAL', UPDATE_SCRIPT, 1, PREDICTIONS_KEY, id, JSON.stringify(patch)]);
+    return raw ? JSON.parse(raw) as Prediction : null;
+  }
+  async mergeClosingSnapshots(id: string, snapshots: ClosingSnapshotPatch[], gameStartTime?: string | null): Promise<Prediction | null> {
+    const raw = await redisCommand<string | null>([
+      'EVAL', MERGE_CLOSING_SCRIPT, 1, PREDICTIONS_KEY, id,
+      JSON.stringify(snapshots), gameStartTime ?? '',
+    ]);
     return raw ? JSON.parse(raw) as Prediction : null;
   }
   async loadLearning(): Promise<LearningContext | null> {
@@ -226,6 +334,7 @@ class UnconfiguredProductionStorage implements StorageAdapter {
   loadPredictions(): Promise<StoreFile> { return Promise.reject(this.fail()); }
   addPrediction(): Promise<Prediction> { return Promise.reject(this.fail()); }
   updatePrediction(): Promise<Prediction | null> { return Promise.reject(this.fail()); }
+  mergeClosingSnapshots(): Promise<Prediction | null> { return Promise.reject(this.fail()); }
   // Chat can still answer when learning is unavailable, but all stateful APIs
   // and writes fail closed instead of pretending /tmp is durable.
   loadLearning(): Promise<LearningContext | null> { return Promise.resolve(null); }
@@ -241,6 +350,16 @@ function validDate(value: unknown): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(`${text}T12:00:00Z`)) ? text : null;
 }
 
+export function validEventStartTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  // Date-only values are slate dates, not start instants. Require a time and
+  // an explicit offset/Z so local-time ambiguity cannot manufacture a start.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) return null;
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
 function safeTimestamp(value: unknown): string {
   const parsed = new Date(typeof value === 'string' ? value : '');
   return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
@@ -254,7 +373,9 @@ function optionalNumber(value: unknown): number | null {
 
 function predictionFingerprint(prediction: Omit<Prediction, 'prediction_id'>): string {
   const stable = JSON.stringify({
-    userId: prediction.userId ?? 'admin', date: prediction.timestamp.slice(0, 10), gameDate: prediction.gameDate, sport: prediction.sport, matchup: prediction.matchup,
+    userId: prediction.userId ?? 'admin', date: prediction.timestamp.slice(0, 10), gameDate: prediction.gameDate,
+    gameStartTime: prediction.gameStartTime ?? null, event_id: prediction.event_id ?? null,
+    sport: prediction.sport, matchup: prediction.matchup,
     bet_type: prediction.bet_type,
     legs: prediction.legs.map((leg) => ({ leg_name: leg.leg_name, target_line: leg.target_line, implied_odds: leg.implied_odds ?? null })),
   });
@@ -290,6 +411,10 @@ export function normalizePrediction(input: any): Prediction {
     bet_type: String(input?.bet_type ?? 'PROP').trim().toUpperCase().slice(0, 40), legs,
     recommended_units: input?.recommended_units != null ? String(input.recommended_units).slice(0, 20) : null,
     gameDate: validDate(input?.game_date ?? input?.gameDate),
+    gameStartTime: validEventStartTime(
+      input?.game_start_time ?? input?.gameStartTime ?? input?.event_start_time ??
+      input?.eventStartTime ?? input?.commence_time ?? input?.commenceTime ?? input?.start_time ?? input?.startTime,
+    ),
     gamePk: Number.isInteger(optionalNumber(input?.gamePk)) ? optionalNumber(input.gamePk) : null, status: 'pending',
     event_id: input?.event_id ?? input?.game_id ?? null, evaluationAttempts: 0, lastEvaluationAttemptAt: null,
   };
@@ -318,6 +443,13 @@ export async function getPendingPredictions(): Promise<Prediction[]> {
 }
 export async function getAllPredictions(): Promise<Prediction[]> { return (await storage.loadPredictions()).predictions; }
 export function updatePrediction(id: string, patch: Partial<Prediction>): Promise<Prediction | null> { return storage.updatePrediction(id, patch); }
+export function mergeClosingSnapshots(
+  id: string,
+  snapshots: ClosingSnapshotPatch[],
+  gameStartTime?: string | null,
+): Promise<Prediction | null> {
+  return storage.mergeClosingSnapshots(id, snapshots, validEventStartTime(gameStartTime));
+}
 export function loadLearning(): Promise<LearningContext | null> { return storage.loadLearning(); }
 export function saveLearning(context: LearningContext): Promise<void> { return storage.saveLearning(context); }
 
