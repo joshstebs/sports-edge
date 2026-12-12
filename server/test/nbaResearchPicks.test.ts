@@ -144,7 +144,7 @@ test('NBA picks render as a research-only section when no verified line exists',
   );
 
   assert.match(rendered, /No verified sportsbook picks were found/);
-  assert.match(rendered, /Research-only statistical picks — NOT verified sportsbook lines/);
+  assert.match(rendered, /Research candidates — NOT verified sportsbook lines/);
   assert.match(rendered, /L5 30\.4/);
   assert.match(rendered, /L10 29\.8/);
   assert.match(rendered, /season\/sample 28\.9 \(12 g\)/);
@@ -171,7 +171,7 @@ test('verified and research picks stay separate and only verified enter the stru
   const rendered = renderScreenerSummaryBlocks([verifiedCandidate(0), researchCandidate(1)], 2);
 
   assert.match(rendered, /Verified slate screen — 1 qualified candidate/);
-  assert.match(rendered, /Research-only statistical picks/);
+  assert.match(rendered, /Research candidates/);
   assert.match(rendered, /Player 2/);
 
   const match = /```sgp\s*([\s\S]*?)```/.exec(rendered);
@@ -470,7 +470,7 @@ test('NBA statistical picks render when live odds providers are unavailable', as
       [],
     );
 
-    assert.match(result.content, /Research-only statistical picks — NOT verified sportsbook lines/);
+    assert.match(result.content, /Research candidates — NOT verified sportsbook lines/);
     assert.match(result.content, /L5 30/);
     assert.match(result.content, /L10 30/);
     assert.match(result.content, /historical threshold 29\.5 \(NOT a sportsbook line\)/);
@@ -577,7 +577,7 @@ test('configured-but-failing odds providers fall back to research picks without 
     // NBA has no batting order; the warning must describe lineups, not MLB orders.
     assert.match(warnings[0], /^Starting lineups have NOT been posted/);
     assert.doesNotMatch(warnings[0], /Batting orders/);
-    assert.match(result.content, /Research-only statistical picks/);
+    assert.match(result.content, /Research candidates/);
     assert.doesNotMatch(result.content, /[+-]\d{3}\b/, 'unauthorized providers must not yield invented odds');
   } finally {
     globalThis.fetch = originalFetch;
@@ -718,7 +718,7 @@ test('research picks reach the SSE client under strict evidence gating', async (
 
     const delta = [...stream.matchAll(/^event: delta\ndata: (.*)$/gm)]
       .map((match) => JSON.parse(match[1]).text).join('');
-    assert.match(delta, /Research-only statistical picks — NOT verified sportsbook lines/);
+    assert.match(delta, /Research candidates — NOT verified sportsbook lines/);
     assert.match(delta, /historical threshold 29\.5 \(NOT a sportsbook line\)/);
     assert.match(delta, /L5 30/);
     assert.match(delta, /L10 30/);

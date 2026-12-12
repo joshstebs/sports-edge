@@ -4,6 +4,7 @@ import * as sharp from './sharpApi.js';
 import * as sgo from './sportsGameOdds.js';
 import * as propline from './propline.js';
 import { canonicalPropMarket, isPlausiblePropLine } from '../models/propLineIntegrity.js';
+import { recordProviderFailure, recordProviderSuccess } from '../lib/providerTelemetry.js';
 
 const ESPN_BASE = 'https://site.web.api.espn.com/apis/site/v2/sports';
 const ESPN_COMMON_BASE = 'https://site.web.api.espn.com/apis/common/v3/sports';
@@ -499,14 +500,31 @@ export async function getConsensusSlatePrices(
         byKey.set(key, { ...primary, lineType: 'primary', isAlternate: false, consensusRank: 1, lineLabel: 'PRIMARY / CONSENSUS LINE' });
         if (offers.length > 1) alternatesByKey.set(key, offers.slice(1).map((row, index) => ({ ...row, lineType: 'alternate', isAlternate: true, consensusRank: index + 2, lineLabel: 'ALTERNATE LINE' })));
       }
-      if (byKey.size) return { available: true, byKey, alternatesByKey };
+      if (byKey.size) {
+        recordProviderSuccess('SportsGameOdds', 'odds');
+        return { available: true, byKey, alternatesByKey };
+      }
+      recordProviderFailure('SportsGameOdds', 'odds', 'no priced props returned');
+    } else {
+      recordProviderFailure('SportsGameOdds', 'odds', result.reason ?? 'no events returned');
     }
   } catch (error) {
     console.warn('[slateDiscovery] SGO consensus props unavailable: ' + (error as Error).message);
+    recordProviderFailure('SportsGameOdds', 'odds', error);
   }
   // PropLine is a full player-prop feed (real lines + prices); prefer it over the
   // SharpAPI fallback when it answered, and keep SharpAPI as the last resort.
   const proplineResult = await proplineFallback.catch(() => null);
-  if (proplineResult?.available) return proplineResult as SlatePriceResult;
-  return sharpFallback;
+  if (proplineResult?.available) {
+    recordProviderSuccess('PropLine', 'odds');
+    return proplineResult as SlatePriceResult;
+  }
+  recordProviderFailure('PropLine', 'odds', proplineResult?.reason ?? 'no priced props returned');
+  const sharpResult = await sharpFallback.catch(() => null);
+  if (sharpResult?.available) {
+    recordProviderSuccess('SharpAPI', 'odds');
+    return sharpResult;
+  }
+  recordProviderFailure('SharpAPI', 'odds', sharpResult?.reason ?? 'no priced props returned');
+  return sharpResult ?? { available: false, reason: 'no odds provider returned prices', byKey: new Map(), alternatesByKey: new Map() };
 }

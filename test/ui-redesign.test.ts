@@ -32,14 +32,17 @@ test('combined parlay odds multiply decimal legs', () => {
   assert.equal(decimalToAmerican(combined!), 200); // 3.0 decimal → +200
 });
 
-test('nav exposes admin-only Model Lab only for admins', async () => {
+test('nav exposes admin-only Model Lab only for admins, and Data Feeds for everyone', async () => {
   const { navItems } = await import('../src/lib/nav');
   const customerItems = navItems(false);
   const adminItems = navItems(true);
   assert.equal(customerItems.some((i) => i.id === 'model-lab'), false);
   assert.equal(adminItems.some((i) => i.id === 'model-lab'), true);
+  // Data Feeds is a customer-facing diagnostics dashboard, not admin-only.
+  assert.equal(customerItems.some((i) => i.id === 'feeds'), true);
+  assert.equal(adminItems.some((i) => i.id === 'feeds'), true);
   // Core destinations exist for everyone.
-  for (const id of ['today', 'chat', 'best-bets', 'research', 'parlays', 'my-picks', 'results', 'watchlist', 'games']) {
+  for (const id of ['today', 'chat', 'best-bets', 'research', 'parlays', 'my-picks', 'results', 'watchlist', 'games', 'feeds']) {
     assert.ok(adminItems.some((i) => i.id === id), `missing nav item: ${id}`);
     assert.ok(customerItems.some((i) => i.id === id), `missing customer nav item: ${id}`);
   }

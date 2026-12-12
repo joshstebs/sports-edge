@@ -14,6 +14,11 @@
 import { normalizeName } from './http.js';
 import { canonicalPropMarket, isPlausiblePropLine } from '../models/propLineIntegrity.js';
 
+// Raised from 5s: a slow-but-valid first response now completes instead of
+// being dropped, which would trigger key failover and spend a second request
+// for the same data. Same request count, more patience, no extra API spending.
+const REQUEST_TIMEOUT_MS = 10_000;
+
 const BASE = 'https://api.sportsgameodds.com/v2';
 const SOURCE = 'api.sportsgameodds.com';
 
@@ -89,7 +94,7 @@ async function fetchEvents(leagueID: string, oddsOnly = true, cursor?: string): 
     try {
       res = await fetch(url, {
         headers: { 'x-api-key': credential, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36' },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (e) {
       // DNS/socket/timeout failures must fail over to the next key like 401/403/429

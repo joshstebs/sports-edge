@@ -15,6 +15,7 @@
 
 import {
   analyzeSgpCorrelation,
+  describeCorrelationVerdict,
   getCorrelationExplanation,
   type SgpCorrelationAnalysis,
 } from '../lib/sgpCorrelation.js';
@@ -29,7 +30,8 @@ export type ValidationError =
   | 'ERR_LEG_COUNT_MISMATCH'
   | 'ERR_MARKET_DIVERSITY'
   | 'ERR_INELIGIBLE_PLAYER'
-  | 'ERR_UNVERIFIED_LINE';
+  | 'ERR_UNVERIFIED_LINE'
+  | 'ERR_DUPLICATE_LEG';
 
 export interface SgpLegOutput {
   leg_number: number;
@@ -184,8 +186,8 @@ function buildGameScriptSummary(legs: SgpLegOutput[], sport: string): string {
         'Limited rushing volume expected given matchup and pace projection.';
     }
   }
-  return `${legs.length}-leg ${sport} same-game parlay built around synergistic market correlations. ` +
-    'Legs selected for positive narrative alignment within the same game context.';
+  return `${legs.length}-leg ${sport} same-game parlay. ` +
+    'Legs are from the same game; any correlation between them is already reflected in the sportsbook same-game price, so it is not additional value.';
 }
 
 /**
@@ -264,14 +266,17 @@ export function validateSgpOutput(
     try {
       correlationAnalysis = analyzeSgpCorrelation(rawCandidates);
       correlationExplanation = getCorrelationExplanation(correlationAnalysis);
-      correlationType = correlationAnalysis.recommendation === 'favorable'
-        ? 'Positive Synergistic / Script-Aligned'
-        : correlationAnalysis.recommendation === 'caution'
-          ? 'Mixed Correlation / Proceed With Caution'
-          : 'Negative / Avoid';
-      if (correlationAnalysis.recommendation === 'avoid') {
-        errors.push('ERR_NEGATIVE_CORRELATION');
+      correlationType = describeCorrelationVerdict(correlationAnalysis.recommendation);
+      if (correlationAnalysis.recommendation === 'blocked') {
+        // Duplicate or opposing legs make the slip invalid, not merely risky.
+        const duplicateOrOpposing = correlationAnalysis.duplicates.length > 0
+          || correlationAnalysis.opposing.length > 0;
+        errors.push(duplicateOrOpposing ? 'ERR_DUPLICATE_LEG' : 'ERR_NEGATIVE_CORRELATION');
         warnings.push(`Correlation engine: ${correlationAnalysis.explanation}`);
+      } else if (correlationAnalysis.recommendation === 'correlated') {
+        // Same-game correlation is priced by the book, so it is a note, never a
+        // reason to call the slip favorable.
+        warnings.push(`Correlation note: ${correlationAnalysis.explanation}`);
       }
     } catch {
       correlationExplanation = 'Correlation analysis failed — treat as neutral.';
@@ -320,9 +325,16 @@ export function formatBetRecommendationJson(
     total_legs: result.legs.length,
     parlay_legs: result.legs,
     correlation_analysis: {
-      recommendation: result.correlation_analysis?.recommendation ?? 'favorable',
-      overall_strength: result.correlation_analysis?.overallCorrelation?.toFixed(2) ?? '0.00',
-      clv_multiplier: result.correlation_analysis?.combinedClvMultiplier?.toFixed(2) ?? '1.00',
+      recommendation: result.correlation_analysis?.recommendation ?? 'independent',
+      // Bounds replace the old hand-set "overall_strength" and the invented
+      // "clv_multiplier": correlation is priced by the book, not a value bonus.
+      joint_probability_bounds: result.correlation_analysis
+        ? {
+            low: Number(result.correlation_analysis.jointBounds.low.toFixed(3)),
+            high: Number(result.correlation_analysis.jointBounds.high.toFixed(3)),
+          }
+        : null,
+      requires_correlation_pricing: result.correlation_analysis?.requiresCorrelationPricing ?? false,
       explanation: result.correlation_explanation,
     },
     risk_factors: riskFactors,

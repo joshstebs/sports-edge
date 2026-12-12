@@ -265,6 +265,77 @@ export async function fetchDiagnostics(): Promise<DiagnosticsSnapshot> {
   return payload.diagnostics;
 }
 
+export type ProviderHealth = 'ready' | 'degraded' | 'stale' | 'failing' | 'unconfigured' | 'never-queried';
+
+export interface FeedDiagnostics {
+  generatedAt: string;
+  leagues: string[];
+  games: Array<{
+    league: string;
+    date: string;
+    available: boolean;
+    gameCount: number;
+    games: Array<{ eventId: string; date: string; away: string; home: string }>;
+    error: string | null;
+  }>;
+  playerStats: Array<{
+    league: string;
+    rosterPlayers: number;
+    statsFeedAvailable: boolean;
+    source: string;
+    error: string | null;
+  }>;
+  oddsProviders: Array<{
+    id: string;
+    label: string;
+    configured: boolean;
+    health: ProviderHealth;
+    lastSuccessAt: string | null;
+    lastFailureAt: string | null;
+    lastError: string | null;
+    quotaRemaining: number | null;
+    coversProps: boolean;
+  }>;
+  odds: { missing: boolean; stale: boolean; note: string; reportingProviders: string[] };
+  lastScreenRuns: Array<{
+    league: string;
+    date: string;
+    at: string;
+    modelEvaluations: number;
+    qualifiedCandidates: number;
+    verifiedCandidates: number;
+    researchCandidates: number;
+    priceProviderAvailable: boolean;
+    priceProviderReason: string | null;
+    gates: Record<string, number | undefined>;
+  }>;
+  candidates: {
+    evaluated: number;
+    verifiedRecommendations: number;
+    researchCandidates: number;
+    rejected: number;
+  };
+  rejectionReasons: Record<string, number>;
+  providerErrors: Array<{ provider: string; at: string; error: string }>;
+  quota: Array<{ provider: string; remaining: number | null; note: string | null }>;
+  llm: { configured: boolean; provider: string | null; model: string | null };
+  storage: { backend: string; durable: boolean };
+  notes: string[];
+}
+
+export async function fetchFeedDiagnostics(date?: string): Promise<FeedDiagnostics> {
+  const query = date ? `?date=${encodeURIComponent(date)}` : '';
+  const res = await fetch(`${import.meta.env.BASE_URL}api/predictions/diagnostics/feeds${query}`, {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  const payload = (await res.json().catch(() => null)) as { feeds?: FeedDiagnostics; error?: string } | null;
+  if (!res.ok || !payload?.feeds) {
+    throw new Error(payload?.error || `Feed diagnostics unavailable (HTTP ${res.status})`);
+  }
+  return payload.feeds;
+}
+
 export async function downloadPredictionCsv(): Promise<void> {
   const res = await fetch(`${import.meta.env.BASE_URL}api/predictions/export.csv`, {
     credentials: 'same-origin',
@@ -294,6 +365,11 @@ export interface CalibrationBucket {
   roi: number;
   clvBeatRate: number;
   avgClvPercent: number;
+  /** 95% Clopper-Pearson interval for winRate. */
+  winRateCiLow: number;
+  winRateCiHigh: number;
+  /** False when avgModelProb sits inside the win-rate interval (within noise). */
+  calibrationDistinguishable: boolean;
 }
 
 /** Mirrors server/src/lib/clvTracker.ts SportMarketCalibration (GET /api/calibration rows). */
@@ -308,7 +384,10 @@ export interface SportMarketCalibration {
     overallRoi: number;
     overallClvBeatRate: number;
     avgCalibrationError: number;
-    /** Not currently emitted by the server; the dashboard renders an em-dash when absent. */
+    /** 95% Clopper-Pearson interval for overallWinRate. */
+    overallWinRateCiLow: number;
+    overallWinRateCiHigh: number;
+    /** Mean CLV across all evaluated legs (0 when no closing line was captured). */
     overallAvgClvPercent?: number | null;
   };
 }

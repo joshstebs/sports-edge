@@ -24,7 +24,7 @@ export interface ActiveMarketLeg {
   line: number;
   bet_side: 'OVER' | 'UNDER';
   odds: string;
-  line_source: string;
+  line_source: string | null;
   line_checked_at: string;
   availability_verified: boolean;
   injury_status: string;
@@ -61,6 +61,8 @@ export async function buildActiveMarketsContext(
     bet_side: 'OVER' | 'UNDER';
     odds: string | null;
     line_checked_at?: string | null;
+    /** Real provider that produced the quote. Never inferred. */
+    line_source?: string | null;
   }>,
 ): Promise<ActiveMarketsPayload> {
   const now = new Date().toISOString();
@@ -79,7 +81,8 @@ export async function buildActiveMarketsContext(
         );
         const statusLower = (avail.playingStatus ?? 'unknown').toLowerCase();
         const checkedMs = Date.parse(String(c.line_checked_at ?? ''));
-        const freshLine = c.odds != null && Number.isFinite(checkedMs) && checkedMs <= Date.now() + 60_000
+        const hasTimestamp = Number.isFinite(checkedMs);
+        const freshLine = c.odds != null && hasTimestamp && checkedMs <= Date.now() + 60_000
           && Date.now() - checkedMs <= 15 * 60_000;
         const eligible = avail.recommendationEligible === true
           && !INELIGIBLE_STATUSES.has(statusLower) && freshLine;
@@ -96,13 +99,16 @@ export async function buildActiveMarketsContext(
           line: c.line,
           bet_side: c.bet_side,
           odds: c.odds ?? 'N/A',
-          line_source: 'oddsAggregator',
+          line_source: c.line_source ?? null,
           line_checked_at: c.line_checked_at ?? '',
           availability_verified: avail.statusVerified,
           injury_status: avail.playingStatus,
           eligible,
           ineligible_reason: eligible ? undefined
-            : !freshLine ? 'Sportsbook quote is missing or older than 15 minutes.' : `Player status: ${avail.playingStatus} — ${avail.reason}`,
+            : c.odds == null ? 'No sportsbook price was supplied for this candidate.'
+              : !hasTimestamp ? 'The sportsbook quote has no checked-at timestamp, so its freshness cannot be verified.'
+                : !freshLine ? 'Sportsbook quote is older than 15 minutes.'
+                  : `Player status: ${avail.playingStatus} — ${avail.reason}`,
         });
       } catch (err) {
         // Fail closed: if availability check throws, mark ineligible
@@ -118,7 +124,7 @@ export async function buildActiveMarketsContext(
           line: c.line,
           bet_side: c.bet_side,
           odds: c.odds ?? 'N/A',
-          line_source: 'oddsAggregator',
+          line_source: c.line_source ?? null,
           line_checked_at: c.line_checked_at ?? '',
           availability_verified: false,
           injury_status: 'unknown',

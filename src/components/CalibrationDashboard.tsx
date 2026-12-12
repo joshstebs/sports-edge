@@ -28,6 +28,9 @@ function CalibrationBucketRow({ bucket }: { bucket: CalibrationBucket }) {
       <td className="px-3 py-2 text-[11px] text-frost">{bucket.sampleSize}</td>
       <td className="px-3 py-2 text-[11px] font-mono tabular-nums text-edge/80">
         {(bucket.winRate * 100).toFixed(1)}%
+        <span className="ml-1 text-[9px] font-normal text-frost2">
+          95% CI {(bucket.winRateCiLow * 100).toFixed(0)}-{(bucket.winRateCiHigh * 100).toFixed(0)}
+        </span>
       </td>
       <td className="px-3 py-2 text-[11px] font-mono tabular-nums text-frost2">
         {(bucket.avgModelProb * 100).toFixed(1)}%
@@ -39,6 +42,14 @@ function CalibrationBucketRow({ bucket }: { bucket: CalibrationBucket }) {
         <span className={`ml-1 rounded-md px-1.5 py-0.5 text-[9px] font-bold ring-1 ${style}`}>
           {label}
         </span>
+        {!bucket.calibrationDistinguishable && (
+          <span
+            className="ml-1 text-[9px] font-normal text-frost2"
+            title="Model probability lies inside the 95% win-rate interval: the gap is within sampling noise."
+          >
+            within noise
+          </span>
+        )}
       </td>
       <td className="px-3 py-2 text-[11px] font-mono tabular-nums">
         <span className={bucket.brierScore < 0.25 ? 'text-edge' : bucket.brierScore < 0.3 ? 'text-warn' : 'text-danger'}>
@@ -85,6 +96,12 @@ function SportMarketCard({ calibration }: { calibration: SportMarketCalibration 
 
       <div className="grid gap-3 p-4 grid-cols-4 sm:grid-cols-8">
         <StatCard label="Win Rate" value={(overall.overallWinRate * 100).toFixed(1)} unit="%" color="edge" />
+        <StatCard
+          label="Win CI 95%"
+          value={`${(overall.overallWinRateCiLow * 100).toFixed(0)}-${(overall.overallWinRateCiHigh * 100).toFixed(0)}`}
+          unit="%"
+          color="sky2"
+        />
         <StatCard label="Brier" value={overall.overallBrier.toFixed(4)} color="sky2" />
         <StatCard label="ROI" value={overall.overallRoi >= 0 ? `+${overall.overallRoi.toFixed(1)}` : overall.overallRoi.toFixed(1)} unit="%" color={overall.overallRoi >= 0 ? 'edge' : 'danger'} />
         <StatCard label="CLV Beat" value={overall.overallClvBeatRate.toFixed(1)} unit="%" color="sky2" />
@@ -233,7 +250,7 @@ export default function CalibrationDashboard() {
         <span className="rounded-md px-1.5 py-0.5 font-bold ring-1 bg-warn/15 text-warn ring-warn/40">C {'>='} 50%</span>
         <span className="rounded-md px-1.5 py-0.5 font-bold ring-1 bg-danger/15 text-danger ring-danger/40">D {'<'} 50%</span>
         <span className="ml-auto text-frost2/70">
-          Cal Error {'>'} 0 = UNDER-confident (model too conservative) | {'<'} 0 = OVER-confident
+          Cal Error {'>'} 0 = UNDER-confident (model too conservative) | {'<'} 0 = OVER-confident | "within noise" = gap inside the 95% win-rate interval
         </span>
       </div>
 

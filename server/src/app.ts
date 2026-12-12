@@ -23,6 +23,7 @@ import { oddsCacheRouter } from './routes/oddsCache.js';
 import { statsRouter } from './routes/stats.js';
 import { calibrationRouter } from './routes/calibration.js';
 import { monitorRouter } from './routes/monitor.js';
+import { dataEngineRouter } from './routes/dataEngine.js';
 import { playerProfileRouter } from './routes/playerProfile.js';
 import { playerResearchRouter } from './routes/playerResearch.js';
 
@@ -104,6 +105,8 @@ app.use('/api/stats', requireChatAccess, durableChatLimiter, chatLimiter);
 app.use('/api/predictions', durableWriteLimiter, writeLimiter);
 app.use('/api/calibration', calibrationRouter);
 app.use('/api/monitor', monitorRouter);
+// Shared data-engine observability (read-only, no provider calls).
+app.use('/api', dataEngineRouter);
 app.use('/api', healthRouter);
 app.use('/api', evaluationRouter);
 app.use('/api/cron', oddsCacheRouter);

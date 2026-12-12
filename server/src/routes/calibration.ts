@@ -40,12 +40,14 @@ calibrationRouter.get('/summary', async (req: Request, res: Response) => {
     } else {
       for (const cm of calibration) {
         summary += `\n${cm.sport.toUpperCase()} - ${cm.market}:`;
+        summary += `  Win CI 95%: ${(cm.overall.overallWinRateCiLow * 100).toFixed(0)}-${(cm.overall.overallWinRateCiHigh * 100).toFixed(0)}%`;
         summary += `  Sample: ${cm.overall.totalSample} | Win Rate: ${(cm.overall.overallWinRate * 100).toFixed(1)}% | Brier: ${cm.overall.overallBrier.toFixed(4)} | ROI: ${cm.overall.overallRoi.toFixed(1)}% | CLV Beat: ${cm.overall.overallClvBeatRate.toFixed(1)}% | Avg Cal Error: ${cm.overall.avgCalibrationError.toFixed(3)}`;
         
         for (const b of cm.buckets) {
           if (b.sampleSize < 10) continue;
           const calDir = b.calibrationError > 0 ? 'UNDER-confident' : 'OVER-confident';
-          summary += `  ${b.bucket}: n=${b.sampleSize} | Win ${(b.winRate * 100).toFixed(1)}% vs Pred ${(b.avgModelProb * 100).toFixed(1)}% (${calDir} ${Math.abs(b.calibrationError * 100).toFixed(1)}pp) | ROI ${b.roi.toFixed(1)}% | CLV Beat ${b.clvBeatRate.toFixed(1)}%`;
+          const noiseTag = b.calibrationDistinguishable ? '' : ' [within noise]';
+          summary += `  ${b.bucket}: n=${b.sampleSize} | Win ${(b.winRate * 100).toFixed(1)}% (95% CI ${(b.winRateCiLow * 100).toFixed(0)}-${(b.winRateCiHigh * 100).toFixed(0)}%) vs Pred ${(b.avgModelProb * 100).toFixed(1)}% (${calDir} ${Math.abs(b.calibrationError * 100).toFixed(1)}pp)${noiseTag} | ROI ${b.roi.toFixed(1)}% | CLV Beat ${b.clvBeatRate.toFixed(1)}%`;
         }
       }
     }
