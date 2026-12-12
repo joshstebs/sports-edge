@@ -1,4 +1,5 @@
-import type { Prediction, PredictionLeg } from './predictionStore.js';
+import { validEventStartTime, type Prediction, type PredictionLeg } from './predictionStore.js';
+import { verifiedClosingSnapshot } from './closingMarket.js';
 
 export interface TopEdgePick {
   line?: string | number | null;
@@ -98,9 +99,9 @@ function legOdds(leg: PredictionLeg): number | null {
   return americanOdds(leg.implied_odds);
 }
 
-function closingOdds(leg: PredictionLeg): number | null {
-  const extended = leg as PredictionLeg & { closing_odds?: unknown; closingOdds?: unknown };
-  return americanOdds(extended.closing_odds ?? extended.closingOdds);
+function closingOdds(prediction: Prediction, leg: PredictionLeg): number | null {
+  const exactStart = validEventStartTime(prediction.gameStartTime);
+  return verifiedClosingSnapshot(leg, exactStart ? Date.parse(exactStart) : null)?.odds ?? null;
 }
 
 function buildTopEdges(predictions: Prediction[], now: Date): TopEdgePick[] {
@@ -208,7 +209,7 @@ function buildClv(predictions: Prediction[]): ClvSummary {
       const recommended = legOdds(leg);
       if (recommended == null) continue;
       eligiblePriced++;
-      const close = closingOdds(leg);
+      const close = closingOdds(prediction, leg);
       if (close == null) continue;
       tracked++;
       const recommendedDecimal = americanDecimalOdds(recommended);

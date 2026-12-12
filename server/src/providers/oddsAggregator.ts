@@ -3,6 +3,7 @@
 
 import { z } from 'zod';
 import { fetchRundownOdds } from './rundown.js';
+import { canonicalPropMarket } from '../models/propLineIntegrity.js';
 
 export interface OddsMarket {
   market: string;        // e.g., 'player_hits', 'player_home_runs', 'player_total_bases'
@@ -44,64 +45,22 @@ export interface OddsProviderConfig {
   marketsBySport?: Record<string, string[]>;
   eventWindow?: { from: number; through: number };
   bookmakers: string[];  // specific books to fetch
+  /** Hard cap on provider HTTP requests for this call (events + event odds). */
+  maxRequests?: number;
+  /** Stop before spending when x-requests-remaining falls to this reserve. */
+  quotaReserve?: number;
 }
 
-/** Normalize market names across books to canonical form */
+/** Normalize provider market keys to SportsEdge canonical markets. */
 export function normalizeMarketName(rawMarket: string, sport: string): string {
-  const lower = rawMarket.toLowerCase();
-  
-  // MLB player props
-  if (sport === 'mlb' || sport === 'baseball') {
-    if (lower.includes('hit') && !lower.includes('allowed')) return 'player_hits';
-    if (lower.includes('total base')) return 'player_total_bases';
-    if (lower.includes('home run') || lower.includes('hr')) return 'player_home_runs';
-    if (lower.includes('rbi') || lower.includes('runs batted')) return 'player_rbis';
-    if (lower.includes('run') && !lower.includes('allowed')) return 'player_runs';
-    if (lower.includes('walk') || lower.includes('base on balls')) return 'player_walks';
-    if (lower.includes('strikeout') || lower.includes('k')) return 'player_strikeouts';
-    if (lower.includes('earned run')) return 'player_earned_runs';
-    if (lower.includes('hits allowed')) return 'player_hits_allowed';
-    if (lower.includes('walks allowed')) return 'player_walks_allowed';
-    if (lower.includes('outs')) return 'player_outs';
-  }
-  
-  // NFL player props
-  if (sport === 'nfl' || sport === 'football') {
-    if (lower.includes('pass') && lower.includes('yard')) return 'player_pass_yards';
-    if (lower.includes('rush') && lower.includes('yard')) return 'player_rush_yards';
-    if (lower.includes('receiv') && lower.includes('yard')) return 'player_receiving_yards';
-    if (lower.includes('pass') && lower.includes('td')) return 'player_pass_tds';
-    if (lower.includes('rush') && lower.includes('td')) return 'player_rush_tds';
-    if (lower.includes('receiv') && lower.includes('td')) return 'player_receiving_tds';
-    if (lower.includes('reception')) return 'player_receptions';
-    if (lower.includes('interception')) return 'player_interceptions';
-    if (lower.includes('sack')) return 'player_sacks';
-    if (lower.includes('tackle')) return 'player_tackles';
-  }
-  
-  // NBA player props
-  if (sport === 'nba' || sport === 'basketball') {
-    if (lower.includes('point')) return 'player_points';
-    if (lower.includes('rebound')) return 'player_rebounds';
-    if (lower.includes('assist')) return 'player_assists';
-    if (lower.includes('three') && (lower.includes('made') || lower.includes('3pt'))) return 'player_threes_made';
-    if (lower.includes('steal')) return 'player_steals';
-    if (lower.includes('block')) return 'player_blocks';
-    if (lower.includes('turnover')) return 'player_turnovers';
-    if (lower.includes('points') && lower.includes('rebounds') && lower.includes('assists')) return 'player_pts_rebs_asts';
-    if (lower.includes('pts') && lower.includes('reb') && lower.includes('ast')) return 'player_pts_rebs_asts';
-  }
-  
-  // NHL player props
-  if (sport === 'nhl' || sport === 'hockey') {
-    if (lower.includes('goal')) return 'player_goals';
-    if (lower.includes('assist')) return 'player_assists';
-    if (lower.includes('shot')) return 'player_shots';
-    if (lower.includes('save')) return 'player_saves';
-    if (lower.includes('goalie') || lower.includes('goals against')) return 'goalie_goals_against';
-  }
-  
-  return rawMarket.toLowerCase().replace(/\s+/g, '_');
+  const sportKey = String(sport ?? '').toLowerCase();
+  const canonicalSport = sportKey.includes('mlb') || sportKey.includes('baseball') ? 'mlb'
+    : sportKey.includes('nba') || sportKey.includes('basketball') ? 'nba'
+    : sportKey.includes('nfl') || sportKey.includes('football') ? 'nfl'
+    : sportKey.includes('nhl') || sportKey.includes('hockey') ? 'nhl'
+    : sportKey;
+  return canonicalPropMarket(rawMarket, canonicalSport) ??
+    String(rawMarket ?? '').toLowerCase().replace(/\s+/g, '_');
 }
 
 /** Convert American odds to implied probability */
@@ -135,42 +94,73 @@ export async function fetchTheOddsAPI(config: OddsProviderConfig): Promise<GameO
     console.warn('The Odds API key not configured');
     return [];
   }
-  
+  if (config.eventWindow && (!Number.isFinite(config.eventWindow.from) ||
+      !Number.isFinite(config.eventWindow.through) || config.eventWindow.from > config.eventWindow.through)) {
+    return [];
+  }
+  const maxRequests = config.maxRequests == null ? 25 : Math.floor(config.maxRequests);
+  const quotaReserve = config.quotaReserve == null ? 50 : Math.floor(config.quotaReserve);
+  if (!Number.isFinite(maxRequests) || maxRequests <= 0 ||
+      !Number.isFinite(quotaReserve) || quotaReserve < 0) return [];
+
   const allGames: GameOdds[] = [];
-  const sports = config.sports || ['baseball_mlb', 'americanfootball_nfl', 'basketball_nba', 'icehockey_nhl'];
-  
+  const sports = [...new Set((config.sports || ['baseball_mlb', 'americanfootball_nfl', 'basketball_nba', 'icehockey_nhl'])
+    .map(sport => String(sport).trim()).filter(Boolean))];
+  let requests = 0;
+  let quotaExhausted = false;
+
+  const providerFetch = async (url: string): Promise<Response | null> => {
+    if (quotaExhausted || requests >= maxRequests) return null;
+    requests += 1;
+    const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+    const remainingHeader = response.headers.get('x-requests-remaining');
+    const remaining = remainingHeader == null ? null : Number(remainingHeader);
+    if (remaining != null && Number.isFinite(remaining) && remaining <= quotaReserve) quotaExhausted = true;
+    if (response.status === 401 || response.status === 403 || response.status === 429) quotaExhausted = true;
+    return response;
+  };
+
   for (const sport of sports) {
-    const markets = config.marketsBySport?.[sport] ?? config.markets;
-    if (config.marketsBySport && !markets?.length) continue;
+    if (quotaExhausted || requests >= maxRequests) break;
+    const rawMarkets = config.marketsBySport?.[sport] ?? config.markets;
+    const markets = [...new Set((rawMarkets ?? []).map(market => String(market).trim()).filter(Boolean))];
+    if (config.marketsBySport && !markets.length) continue;
     try {
-      // Get events
-      const eventsUrl = `https://api.the-odds-api.com/v4/sports/${sport}/events?apiKey=${config.theOddsApiKey}`;
-      const eventsRes = await fetch(eventsUrl);
-      if (!eventsRes.ok) continue;
+      const eventsUrl = `https://api.the-odds-api.com/v4/sports/${encodeURIComponent(sport)}/events?apiKey=${encodeURIComponent(config.theOddsApiKey)}`;
+      const eventsRes = await providerFetch(eventsUrl);
+      if (!eventsRes?.ok) continue;
       const events = await eventsRes.json();
-      
-      // Get odds for each event
-      for (const event of events) {
-        const start = Date.parse(event.commence_time);
-        if (config.eventWindow && !(start >= config.eventWindow.from && start <= config.eventWindow.through)) continue;
-        const oddsUrl = `https://api.the-odds-api.com/v4/sports/${sport}/events/${event.id}/odds?oddsFormat=american&apiKey=${config.theOddsApiKey}&regions=${(config.regions || ['us']).join(',')}&markets=${(markets || ['h2h', 'spreads', 'totals', 'player_props']).join(',')}&bookmakers=${(config.bookmakers || ['pinnacle', 'draftkings', 'fanduel', 'betmgm', 'caesars']).join(',')}`;
-        const oddsRes = await fetch(oddsUrl);
-        if (!oddsRes.ok) continue;
+      if (!Array.isArray(events)) continue;
+
+      const eligibleEvents = events
+        .filter(event => {
+          const start = Date.parse(event?.commence_time);
+          return typeof event?.id === 'string' && event.id.trim() !== '' && Number.isFinite(start) &&
+            (!config.eventWindow || (start >= config.eventWindow.from && start <= config.eventWindow.through));
+        })
+        .sort((a, b) => Date.parse(a.commence_time) - Date.parse(b.commence_time));
+
+      for (const event of eligibleEvents) {
+        if (quotaExhausted || requests >= maxRequests) break;
+        const regions = [...new Set((config.regions || ['us']).map(region => String(region).trim()).filter(Boolean))];
+        const bookmakers = [...new Set((config.bookmakers || ['pinnacle', 'draftkings', 'fanduel', 'betmgm', 'caesars'])
+          .map(book => String(book).trim()).filter(Boolean))];
+        const oddsUrl = `https://api.the-odds-api.com/v4/sports/${encodeURIComponent(sport)}/events/${encodeURIComponent(event.id)}/odds?oddsFormat=american&apiKey=${encodeURIComponent(config.theOddsApiKey)}&regions=${regions.map(encodeURIComponent).join(',')}&markets=${(markets.length ? markets : ['h2h', 'spreads', 'totals']).map(encodeURIComponent).join(',')}&bookmakers=${bookmakers.map(encodeURIComponent).join(',')}`;
+        const oddsRes = await providerFetch(oddsUrl);
+        if (!oddsRes?.ok) continue;
         const oddsData = await oddsRes.json();
-        
-        const gameOdds = transformTheOddsAPI(event, oddsData);
-        allGames.push(gameOdds);
+        allGames.push(transformTheOddsAPI(event, oddsData, sport));
       }
     } catch (error) {
       console.error(`Failed to fetch odds for ${sport}:`, error);
     }
   }
-  
+
   return allGames;
 }
 
 /** Transform The Odds API response to our format */
-function transformTheOddsAPI(event: any, oddsData: any): GameOdds {
+function transformTheOddsAPI(event: any, oddsData: any, sportKey?: string): GameOdds {
   const bookmakers = oddsData.bookmakers || [];
   const books = bookmakers.map((b: any) => b.key);
   
@@ -182,7 +172,7 @@ function transformTheOddsAPI(event: any, oddsData: any): GameOdds {
   const allMarkets: OddsMarket[] = [];
   
   for (const book of bookmakers) {
-    for (const market of book.markets) {
+    for (const market of book.markets ?? []) {
       const bookName = book.key;
       const lastUpdate = market.last_update ?? book.last_update;
       
@@ -206,10 +196,10 @@ function transformTheOddsAPI(event: any, oddsData: any): GameOdds {
           if (outcome.name === 'Over') total.over = outcome.price;
           else if (outcome.name === 'Under') total.under = outcome.price;
         }
-      } else if (market.key.startsWith('player_')) {
+      } else if (/^(player|batter|pitcher)_/.test(String(market.key ?? ''))) {
         // Player props
-        const canonicalMarket = normalizeMarketName(market.key, oddsData.sport_key || '');
-        for (const outcome of market.outcomes) {
+        const canonicalMarket = normalizeMarketName(market.key, oddsData.sport_key || event.sport_key || sportKey || '');
+        for (const outcome of market.outcomes ?? []) {
           if (!['Over', 'Under'].includes(outcome.name)) continue;
           allMarkets.push({
             market: canonicalMarket,
@@ -246,7 +236,7 @@ function transformTheOddsAPI(event: any, oddsData: any): GameOdds {
     }
     playerProps.push({
       playerName: first.playerName ?? '',
-      sport: oddsData.sport_key || '',
+      sport: oddsData.sport_key || event.sport_key || sportKey || '',
       gameId: event.id,
       markets,
       bestLines,
@@ -255,7 +245,7 @@ function transformTheOddsAPI(event: any, oddsData: any): GameOdds {
   
   return {
     gameId: event.id,
-    sport: oddsData.sport_key || '',
+    sport: oddsData.sport_key || event.sport_key || sportKey || '',
     homeTeam: event.home_team,
     awayTeam: event.away_team,
     startTime: event.commence_time,
