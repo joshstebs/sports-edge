@@ -5,7 +5,9 @@ import { llmConfig, runAgent } from '../src/llm/chatClient.js';
 test('OpenCode sends high reasoning, preserves private tool context, and emits only the answer', async () => {
   const originalFetch = globalThis.fetch;
   const previousKey = process.env.OPENCODE_ZEN_API_KEY;
+  const previousModel = process.env.OPENCODE_ZEN_MODEL;
   process.env.OPENCODE_ZEN_API_KEY = 'local-provider-fixture';
+  process.env.OPENCODE_ZEN_MODEL = 'zen-fixture-model';
   let calls = 0;
   const deltas: string[] = [];
   globalThis.fetch = (async (input, options) => {
@@ -39,11 +41,13 @@ test('OpenCode sends high reasoning, preserves private tool context, and emits o
     assert.equal(calls, 2);
     assert.equal(result.content, 'Final explanation.');
     assert.equal(deltas.join(''), 'Final explanation.');
-    assert.equal(result.modelUsed, 'deepseek-v4.1-flash');
+    assert.equal(result.modelUsed, 'zen-fixture-model');
     assert.equal((result as any).reasoningContent, undefined);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousKey === undefined) delete process.env.OPENCODE_ZEN_API_KEY;
     else process.env.OPENCODE_ZEN_API_KEY = previousKey;
+    if (previousModel === undefined) delete process.env.OPENCODE_ZEN_MODEL;
+    else process.env.OPENCODE_ZEN_MODEL = previousModel;
   }
 });

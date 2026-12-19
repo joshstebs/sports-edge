@@ -20,25 +20,50 @@ export interface LlmConfig {
   fallback?: LlmConfig;
 }
 
+/**
+ * DeepSeek models are not used by this app, under any provider or alias.
+ * Router aliases (openrouter/auto, openrouter/free) are refused as well,
+ * because they pick an unnamed model per request and can land on one.
+ */
+export function isBlockedModel(model: string): boolean {
+  const id = model.trim().toLowerCase();
+  return /deepseek/.test(id) || /^openrouter\/(auto|free)(:|$)/.test(id);
+}
+
+const warnedBlocked = new Set<string>();
+function allowedModel(provider: string, model: string): boolean {
+  if (!isBlockedModel(model)) return true;
+  const key = `${provider}:${model}`;
+  if (!warnedBlocked.has(key)) {
+    warnedBlocked.add(key);
+    console.warn(`[llm] ${provider}: model "${model}" is blocked by policy; provider skipped.`);
+  }
+  return false;
+}
+
 export function llmConfig(): LlmConfig {
   // A Zen workspace policy budget can return permanent HTTP 429 errors even
   // when the API key exists. Never let that disable independent providers.
   // Prefer the configured low-cost providers and retain Zen as a final option.
   const providers: LlmConfig[] = [];
   if (process.env.GROQ_API_KEY) {
-    const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
-    providers.push({ configured: true, provider: 'groq', model, models: [model], baseUrl: 'https://api.groq.com/openai/v1' });
+    // Default: OpenAI's open-weights gpt-oss-120b on Groq (fixed model id, free plan available).
+    const model = process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b';
+    if (allowedModel('groq', model)) providers.push({ configured: true, provider: 'groq', model, models: [model], baseUrl: 'https://api.groq.com/openai/v1' });
   }
   if (process.env.GEMINI_API_KEY) {
-    const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
-    providers.push({ configured: true, provider: 'gemini', model, models: [model], baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
+    const model = process.env.GEMINI_MODEL?.trim() || 'gemini-3.6-flash';
+    if (allowedModel('gemini', model)) providers.push({ configured: true, provider: 'gemini', model, models: [model], baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
   }
   if (process.env.OPENROUTER_API_KEY) {
-    const model = process.env.OPENROUTER_MODEL || 'openai/gpt-oss-120b';
-    providers.push({ configured: true, provider: 'openrouter', model, models: [model], baseUrl: 'https://openrouter.ai/api/v1' });
+    const model = process.env.OPENROUTER_MODEL?.trim() || 'openai/gpt-oss-120b';
+    if (allowedModel('openrouter', model)) providers.push({ configured: true, provider: 'openrouter', model, models: [model], baseUrl: 'https://openrouter.ai/api/v1' });
   }
-  if (process.env.OPENCODE_ZEN_API_KEY) {
-    const model = process.env.OPENCODE_ZEN_MODEL || 'deepseek-v4.1-flash';
+  // Zen has no default model: every Zen model is billed, and its free models are
+  // limited to the OpenCode client. It is used only with an explicit, allowed model.
+  const zenModel = process.env.OPENCODE_ZEN_MODEL?.trim();
+  if (process.env.OPENCODE_ZEN_API_KEY && zenModel && allowedModel('opencode-zen', zenModel)) {
+    const model = zenModel;
     providers.push({ configured: true, provider: 'opencode-zen', model, models: [model],
       baseUrl: 'https://opencode.ai/zen/v1', reasoningEffort: 'high' });
   }
@@ -452,7 +477,8 @@ async function readStream(res: Response, cb: StreamCallbacks): Promise<OneShotRe
         try { json = JSON.parse(payload); } catch { continue; }
         const delta = json?.choices?.[0]?.delta;
         if (!delta) continue;
-        // DeepSeek requires this private context on subsequent tool turns.
+        // Reasoning models that stream reasoning_content need it echoed back on
+        // later tool turns; it is never shown to the user.
         // Keep it in memory only; never stream it to the client or persist it.
         if (typeof delta.reasoning_content === 'string') reasoningContent += delta.reasoning_content;
         if (typeof delta.content === 'string') { sawKey = true; content += delta.content; cb.onDelta?.(delta.content); }

@@ -3,6 +3,7 @@
 
 import { Router, Request, Response } from 'express';
 import { computeCalibration, getCalibrationForDisplay, runNightlyClvUpdate, SportMarketCalibration } from '../lib/clvTracker.js';
+import { requireAuth, requireRole } from '../auth/middleware.js';
 
 export const calibrationRouter = Router();
 
@@ -60,8 +61,12 @@ calibrationRouter.get('/summary', async (req: Request, res: Response) => {
   }
 });
 
-/** POST /api/calibration/refresh — Manual trigger for nightly CLV update (admin) */
-calibrationRouter.post('/refresh', async (req: Request, res: Response) => {
+/**
+ * POST /api/calibration/refresh — Manual trigger for nightly CLV update (admin).
+ * It calls the paid odds provider, so it needs a signed-in admin like the
+ * manual monitor actions. An Origin header alone is not authentication.
+ */
+calibrationRouter.post('/refresh', requireAuth, requireRole('admin'), async (req: Request, res: Response) => {
   try {
     const result = await runNightlyClvUpdate();
     res.json({
