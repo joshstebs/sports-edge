@@ -118,7 +118,7 @@ healthRouter.get('/sources', (_req, res) => {
       provider: cfg.configured ? cfg.provider : null,
       model: cfg.configured ? cfg.model : null,
       baseUrl: cfg.configured ? cfg.baseUrl : null,
-      hint: 'set GEMINI_API_KEY or OPENAI_API_KEY in server/.env',
+      hint: 'set GROQ_API_KEY (gpt-oss-120b) in server/.env; GEMINI_API_KEY, OPENROUTER_API_KEY or OPENCODE_ZEN_API_KEY + OPENCODE_ZEN_MODEL are optional fallbacks',
     },
     sources,
     sourcePolicy: {

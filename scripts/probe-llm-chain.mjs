@@ -13,10 +13,13 @@ const body = JSON.stringify({
   model: 'X', messages: [{ role: 'user', content: 'Reply with the single word: pong' }], temperature: 0, max_tokens: 8,
 });
 
+// Same policy as server/src/llm/chatClient.ts isBlockedModel(): never probe these.
+const blocked = (model) => /deepseek/i.test(model) || /^openrouter\/(auto|free)(:|$)/i.test(model.trim());
+
 for (const p of PROBES) {
   const key = process.env[p.keyEnv];
   if (!key) { console.log(`${p.provider}: SKIP (no ${p.keyEnv})`); continue; }
-  for (const model of p.models) {
+  for (const model of p.models.filter((m) => !blocked(m))) {
     const t0 = Date.now();
     try {
       const res = await fetch(`${p.baseUrl}/chat/completions`, {

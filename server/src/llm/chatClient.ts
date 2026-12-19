@@ -27,12 +27,17 @@ export interface LlmConfig {
  */
 export function isBlockedModel(model: string): boolean {
   const id = model.trim().toLowerCase();
-  return /deepseek/.test(id) || id === 'openrouter/auto' || id === 'openrouter/free' || id.startsWith('openrouter/auto:');
+  return /deepseek/.test(id) || /^openrouter\/(auto|free)(:|$)/.test(id);
 }
 
+const warnedBlocked = new Set<string>();
 function allowedModel(provider: string, model: string): boolean {
   if (!isBlockedModel(model)) return true;
-  console.warn(`[llm] ${provider}: model "${model}" is blocked by policy; provider skipped.`);
+  const key = `${provider}:${model}`;
+  if (!warnedBlocked.has(key)) {
+    warnedBlocked.add(key);
+    console.warn(`[llm] ${provider}: model "${model}" is blocked by policy; provider skipped.`);
+  }
   return false;
 }
 

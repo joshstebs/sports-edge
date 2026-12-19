@@ -85,7 +85,7 @@ test('Groq gpt-oss-120b is the default model and Zen needs an explicit model', (
 });
 
 test('DeepSeek models and router aliases are refused on every provider', () => {
-  for (const model of ['deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-fast', 'DeepSeek-R2', 'openrouter/free', 'openrouter/auto']) {
+  for (const model of ['deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-fast', 'DeepSeek-R2', 'openrouter/free', 'openrouter/free:fast', 'openrouter/auto']) {
     assert.equal(isBlockedModel(model), true, model);
   }
   for (const model of ['openai/gpt-oss-120b', 'gemini-3.6-flash', 'zen-fixture-model']) {
