@@ -3,9 +3,9 @@
 // Reads keys from env (server/.env + ~/.hermes/.env loaded by caller).
 
 const PROBES = [
-  { provider: 'opencode-go', baseUrl: 'https://opencode.ai/zen/go/v1', keyEnv: 'OPENCODE_GO_API_KEY', models: ['deepseek-v4-flash', 'deepseek-v4-pro', 'kimi-k3'] },
+  { provider: 'groq', baseUrl: 'https://api.groq.com/openai/v1', keyEnv: 'GROQ_API_KEY', models: ['openai/gpt-oss-120b'] },
   { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', models: ['meta-llama/llama-3.3-70b-instruct', 'openai/gpt-oss-120b'] },
-  { provider: 'opencode-zen', baseUrl: 'https://opencode.ai/zen/v1', keyEnv: 'OPENCODE_ZEN_API_KEY', models: ['deepseek-v4-flash-free', 'hy3-free', 'nemotron-3-ultra-free'] },
+  { provider: 'opencode-zen', baseUrl: 'https://opencode.ai/zen/v1', keyEnv: 'OPENCODE_ZEN_API_KEY', models: (process.env.OPENCODE_ZEN_MODEL ? [process.env.OPENCODE_ZEN_MODEL] : []) },
   { provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyEnv: 'GEMINI_API_KEY', models: ['gemini-3.6-flash'] },
 ];
 

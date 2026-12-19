@@ -23,7 +23,7 @@ A sports analytics chat platform where an AI betting analyst answers matchup, pr
 | api.open-meteo.com | Game-time weather + 30-park venue table | none |
 | api.the-odds-api.com | Multi-book odds (FanDuel, Bet365, BetMGM...) | `ODDS_API_KEY` (optional) |
 | api.prop-line.com (PropLine) | Real player-prop lines and prices for NFL/NBA/MLB/NHL; consensus primary line plus alternates | `PROPLINE_API_KEY` (optional) |
-| LLM (OpenCode Zen) | DeepSeek V4.1 Flash, high reasoning; tool-calling agent | `OPENCODE_ZEN_API_KEY` (`OPENCODE_ZEN_MODEL` override) |
+| LLM (Groq) | OpenAI gpt-oss-120b (open weights); tool-calling agent. Gemini, OpenRouter and OpenCode Zen are optional fallbacks. DeepSeek models and router aliases are refused. | `GROQ_API_KEY` (`GROQ_MODEL` override) |
 
 ## Predictive engine
 The deterministic `player_prop_model` supports MLB, NFL, NBA, and NHL player markets. It requires the exact sportsbook side and line, runs the live availability gate first, and derives probability from 5–20 official recent game records:
